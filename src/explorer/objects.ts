@@ -6,7 +6,7 @@ import { Blend, M2_MATERIAL_TWO_SIDED, M2_MATERIAL_UNFOGGED, M2_MATERIAL_UNLIT, 
 import { ANIM, attachmentPoints, externalSequences, m2Skeleton, sequenceAnimation, skelSkeleton, skinVertex, standAnimation, standPose, type AnimationClip, type AttachmentPoint, type BoneAnimation, type Skeleton } from '../formats/m2Pose';
 import { parseParticleEmitters, type ParticleEmitter } from '../formats/m2Particles';
 import {
-	parseWmoGroup, parseWmoRoot, WMO_GROUP_INTERIOR, WMO_LIQUID_CELL, type WmoGroup, visibleWmoGroups, WMO_MATERIAL_TWO_SIDED, WMO_MATERIAL_UNFOGGED, WMO_MATERIAL_UNLIT,
+	parseWmoGroup, parseWmoRoot, WMO_GROUP_EXTERIOR_LIT, WMO_GROUP_INTERIOR, WMO_LIQUID_CELL, type WmoGroup, visibleWmoGroups, WMO_MATERIAL_TWO_SIDED, WMO_MATERIAL_UNFOGGED, WMO_MATERIAL_UNLIT, wmoInteriorWeights,
 } from '../formats/wmo';
 import type { LiquidKind } from '../formats/mh2o';
 import { TILE_SIZE } from '../formats/adt';
@@ -585,15 +585,17 @@ export async function loadWmo(storage: CascStorage, fdid: number, kindOf: (type:
 		positions.set(g.positions, base * 3);
 		if (g.normals.length === count * 3) normals.set(g.normals, base * 3);
 		if (g.uvs.length === count * 2) uvs.set(g.uvs, base * 2);
-		// Alpha picks per vertex between baked interior light (1) and normal outdoor lighting (0).
-		if (g.colors && g.flags & WMO_GROUP_INTERIOR) {
+		// Alpha picks per vertex between baked interior light (1) and normal outdoor lighting (0): an interior group's
+		// colours are its interior light, unless it is lit as outdoors.
+		if (g.colors && g.flags & WMO_GROUP_INTERIOR && !(g.flags & WMO_GROUP_EXTERIOR_LIT)) {
 			const [red, green, blue] = light;
+			const weights = wmoInteriorWeights(g, count);
 			for (let i = 0; i < count; i++) {
 				const o = (base + i) * 4;
 				baked[o] = red[g.colors[i * 4]];
 				baked[o + 1] = green[g.colors[i * 4 + 1]];
 				baked[o + 2] = blue[g.colors[i * 4 + 2]];
-				baked[o + 3] = g.colors[i * 4 + 3] / 255;
+				baked[o + 3] = weights[i];
 			}
 		}
 		for (const batch of g.batches) {

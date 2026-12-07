@@ -8,6 +8,8 @@ export const WMO_MATERIAL_CLAMP_T = 0x80;
 
 export const WMO_GROUP_HAS_VERTEX_COLORS = 0x4;
 export const WMO_GROUP_EXTERIOR = 0x8;
+/** An interior group lit as outdoors, by the daylight (the client's EXTERIOR_LIT). */
+export const WMO_GROUP_EXTERIOR_LIT = 0x40;
 export const WMO_GROUP_UNREACHABLE = 0x80;
 export const WMO_GROUP_INTERIOR = 0x2000;
 export const WMO_GROUP_ALWAYS_DRAW = 0x10000;
@@ -77,6 +79,12 @@ export interface WmoGroup {
 	colors: Uint8Array | null;
 	indices: Uint16Array | Uint32Array;
 	batches: WmoBatch[];
+	/**
+	 * The batches come in three runs (MOGP): first the transition batches (round the portals), then the interior ones,
+	 * then the exterior ones; these are how many there are of the first two.
+	 */
+	transBatchCount: number;
+	intBatchCount: number;
 	/**
 	 * Triangles (indices into indices / 3) that are only there to be walked on or bumped into,
 	 * never drawn (MOPY material 0xFF): ramps over steps, walls closing a cellar's hole in the ground.
@@ -210,6 +218,8 @@ export function parseWmoGroup(bytes: Uint8Array): WmoGroup {
 		min: [f(12), f(16), f(20)],
 		max: [f(24), f(28), f(32)],
 		portalCount: view.getUint16(mogp.offset + 38, true),
+		transBatchCount: view.getUint16(mogp.offset + 40, true),
+		intBatchCount: view.getUint16(mogp.offset + 42, true),
 		positions: new Float32Array(0),
 		normals: new Float32Array(0),
 		uvs: new Float32Array(0),
@@ -299,4 +309,31 @@ export function parseWmoGroup(bytes: Uint8Array): WmoGroup {
 		}
 	}
 	return group;
+}
+
+/**
+ * How much of the interior light each vertex of a group gets, 0-1, against the daylight: as the client's WMO shader
+ * has it, the alpha of the first MOCV set is how much of the daylight a vertex gets (1 outdoors), and only in the
+ * transition and exterior batches; the interior batches are lit by the interior light alone, whatever their alpha.
+ * Vertices no batch uses (collision) count as interior.
+ */
+export function wmoInteriorWeights(group: Pick<WmoGroup, 'colors' | 'indices' | 'batches' | 'transBatchCount' | 'intBatchCount'>, vertexCount: number): Float32Array {
+	const weights = new Float32Array(vertexCount).fill(1);
+	const alpha = group.colors;
+	if (!alpha) return weights;
+	const interiorEnd = group.transBatchCount + group.intBatchCount;
+	const isInterior = (b: number) => b >= group.transBatchCount && b < interiorEnd;
+	group.batches.forEach((batch, b) => {
+		if (isInterior(b)) return;
+		for (let i = batch.indexStart; i < batch.indexStart + batch.indexCount; i++) {
+			const v = group.indices[i];
+			weights[v] = 1 - (alpha[v * 4 + 3] ?? 0) / 255;
+		}
+	});
+	// A vertex an interior batch uses too is interior.
+	group.batches.forEach((batch, b) => {
+		if (!isInterior(b)) return;
+		for (let i = batch.indexStart; i < batch.indexStart + batch.indexCount; i++) weights[group.indices[i]] = 1;
+	});
+	return weights;
 }
