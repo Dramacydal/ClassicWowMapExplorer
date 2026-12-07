@@ -1189,22 +1189,23 @@ export class Viewer {
 	}
 
 	/**
-	 * The URL hash holds the camera as #continent/tileX/tileY/heightAboveGround/yaw/pitch
-	 * (tiles fractional, angles in degrees), so views can be bookmarked and shared. Inside a
-	 * dungeon the first part is d<map ID> instead.
+	 * The URL hash holds the camera as #continent/tileX/tileY/height/yaw/pitch (tiles
+	 * fractional, height in world yards, angles in degrees), so views can be bookmarked and
+	 * shared. Inside a dungeon the first part is d<map ID> instead. Without a height the
+	 * camera is 150 yards above the surface.
 	 */
 	private viewFromHash(): { position: THREE.Vector3; yaw: number; pitch: number } | null {
 		const [first = '', ...rest] = location.hash.slice(1).split('/');
 		const parts = rest.map(Number);
 		if (parts.length < 2 || parts.some((n) => !Number.isFinite(n))) return null;
-		const [tx, ty, alt = 150, yaw = 0, pitch = -17] = parts;
+		const [tx, ty, height, yaw = 0, pitch = -17] = parts;
 		const instance = HASH_INSTANCE.exec(`#${first}/`);
 		const continent = instance ? this.loadedInstances.get(Number(instance[1])) : this.continents[Number(first)];
 		if (!continent) return null;
 		const x = (tx + continent.offsetX) * TILE_SIZE;
 		const z = (ty + continent.offsetY) * TILE_SIZE;
-		const ground = Math.max(0, this.terrain.heightAt(x, z));
-		return { position: new THREE.Vector3(x, ground + alt, z), yaw: THREE.MathUtils.degToRad(yaw), pitch: THREE.MathUtils.degToRad(pitch) };
+		const y = height ?? Math.max(0, this.terrain.surfaceAt(x, z)) + 150;
+		return { position: new THREE.Vector3(x, y, z), yaw: THREE.MathUtils.degToRad(yaw), pitch: THREE.MathUtils.degToRad(pitch) };
 	}
 
 	private lastHash = '';
@@ -1218,7 +1219,7 @@ export class Viewer {
 		const c = at.continent.instance ? `d${at.continent.mapId}` : this.continents.indexOf(at.continent);
 		const deg = (r: number) => THREE.MathUtils.radToDeg(r).toFixed(0);
 		const yaw = ((this.controls.yaw % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
-		return `#${c}/${(pos.x / TILE_SIZE - at.continent.offsetX).toFixed(3)}/${(pos.z / TILE_SIZE - at.continent.offsetY).toFixed(3)}/${this.controls.altitude.toFixed(0)}/${deg(yaw)}/${deg(this.controls.pitch)}`;
+		return `#${c}/${(pos.x / TILE_SIZE - at.continent.offsetX).toFixed(3)}/${(pos.z / TILE_SIZE - at.continent.offsetY).toFixed(3)}/${pos.y.toFixed(1)}/${deg(yaw)}/${deg(this.controls.pitch)}`;
 	}
 
 	/**
