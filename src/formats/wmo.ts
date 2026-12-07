@@ -55,6 +55,28 @@ export interface WmoRoot {
 	flags: number;
 	/** WMOAreaTable's WMOID for this building. */
 	wmoId: number;
+	/** Portals between groups (MOPT, with their polygons from MOPV): https://wowdev.wiki/WMO#MOPT_chunk. */
+	portals: WmoPortal[];
+	/** The portals of the groups (MOPR), each group's run from its portalStart: https://wowdev.wiki/WMO#MOPR_chunk. */
+	portalRefs: WmoPortalRef[];
+	/** The flags of each group from the root's group list (MOGI), the same as the group's own. */
+	groupFlags: number[];
+}
+
+export interface WmoPortal {
+	/** The polygon, in WMO space (z up). */
+	vertices: [number, number, number][];
+	/** The plane it lies in: the points p with dot(normal, p) + distance = 0. */
+	normal: [number, number, number];
+	distance: number;
+}
+
+export interface WmoPortalRef {
+	portal: number;
+	/** The group on the other side. */
+	group: number;
+	/** Which side of the portal's plane the group that refers to it is on: 1 or -1. */
+	side: number;
 }
 
 export interface WmoBatch {
@@ -70,7 +92,8 @@ export interface WmoGroup {
 	/** Bounding box in WMO space (z up). */
 	min: [number, number, number];
 	max: [number, number, number];
-	/** Portals leading out of this group; the game sees into interiors only through these. */
+	/** Portals leading out of this group (its run of the root's portalRefs); the game sees into interiors only through these. */
+	portalStart: number;
 	portalCount: number;
 	positions: Float32Array;
 	normals: Float32Array;
@@ -166,7 +189,38 @@ export function parseWmoRoot(bytes: Uint8Array): WmoRoot {
 		}
 	}
 	const wmoId = mohd ? view.getUint32(mohd.offset + 32, true) : 0;
-	return { materials, groupFdids, doodadSets, doodads, namedTextures: hasMotx, ambient, flags: rootFlags, wmoId };
+
+	const mopv = find.get('MOPV');
+	const portalVertex = (i: number): [number, number, number] => {
+		const o = mopv!.offset + i * 12;
+		return [view.getFloat32(o, true), view.getFloat32(o + 4, true), view.getFloat32(o + 8, true)];
+	};
+	const portals: WmoPortal[] = [];
+	const mopt = find.get('MOPT');
+	if (mopt && mopv) {
+		for (let i = 0; i < mopt.size / 20; i++) {
+			const o = mopt.offset + i * 20;
+			const start = view.getUint16(o, true);
+			const count = view.getUint16(o + 2, true);
+			const f = (k: number) => view.getFloat32(o + k, true);
+			portals.push({
+				vertices: Array.from({ length: Math.max(0, Math.min(count, mopv.size / 12 - start)) }, (_, k) => portalVertex(start + k)),
+				normal: [f(4), f(8), f(12)],
+				distance: f(16),
+			});
+		}
+	}
+	const portalRefs: WmoPortalRef[] = [];
+	const mopr = find.get('MOPR');
+	if (mopr) {
+		for (let i = 0; i < mopr.size / 8; i++) {
+			const o = mopr.offset + i * 8;
+			portalRefs.push({ portal: view.getUint16(o, true), group: view.getUint16(o + 2, true), side: view.getInt16(o + 4, true) });
+		}
+	}
+	const mogi = find.get('MOGI');
+	const groupFlags = mogi ? Array.from({ length: mogi.size / 32 }, (_, i) => view.getUint32(mogi.offset + i * 32, true)) : [];
+	return { materials, groupFdids, doodadSets, doodads, namedTextures: hasMotx, ambient, flags: rootFlags, wmoId, portals, portalRefs, groupFlags };
 }
 
 /**
@@ -217,6 +271,7 @@ export function parseWmoGroup(bytes: Uint8Array): WmoGroup {
 		groupId: view.getUint32(mogp.offset + 56, true),
 		min: [f(12), f(16), f(20)],
 		max: [f(24), f(28), f(32)],
+		portalStart: view.getUint16(mogp.offset + 36, true),
 		portalCount: view.getUint16(mogp.offset + 38, true),
 		transBatchCount: view.getUint16(mogp.offset + 40, true),
 		intBatchCount: view.getUint16(mogp.offset + 42, true),
@@ -309,6 +364,88 @@ export function parseWmoGroup(bytes: Uint8Array): WmoGroup {
 		}
 	}
 	return group;
+}
+
+/** MOHD flag: the transition vertices' colours are as the file has them, the client doesn't attenuate them by the portals. */
+export const WMO_DO_NOT_ATTENUATE_BY_PORTALS = 0x1;
+
+/** How far into a group, in yards, the daylight of an outdoor group fades out from the portal between them. */
+const PORTAL_ATTENUATION = 6;
+
+/**
+ * The colours of a group's transition vertices (those of its transition batches, round the portals) as the client
+ * remakes them for a building without WMO_DO_NOT_ATTENUATE_BY_PORTALS (CMapObj::AttenTransVerts,
+ * https://wowdev.wiki/WMO#CMapObj::AttenTransVerts): the alpha, how much of the daylight a vertex gets, is 1 at a portal
+ * to an outdoor group and fades out over PORTAL_ATTENUATION yards into the group, and the colour goes towards grey
+ * (127) as much. A portal to another interior group within a yard of the vertex cancels what the portals before it gave.
+ * The other vertices are left as they are; null if the group has no colours.
+ */
+export function attenuateTransitionColors(
+	root: Pick<WmoRoot, 'portals' | 'portalRefs' | 'groupFlags'>,
+	group: Pick<WmoGroup, 'colors' | 'positions' | 'indices' | 'batches' | 'transBatchCount' | 'portalStart' | 'portalCount'>,
+): Uint8Array | null {
+	if (!group.colors) return null;
+	const colors = Uint8Array.from(group.colors);
+	if (!group.transBatchCount) return colors;
+	// The client goes through the vertices up to the last one of the transition batches.
+	let last = -1;
+	for (const batch of group.batches.slice(0, group.transBatchCount)) {
+		for (let i = batch.indexStart; i < batch.indexStart + batch.indexCount; i++) last = Math.max(last, group.indices[i]);
+	}
+	const refs = root.portalRefs.slice(group.portalStart, group.portalStart + group.portalCount);
+	const count = Math.min(last + 1, group.positions.length / 3, colors.length / 4);
+	for (let v = 0; v < count; v++) {
+		const p: [number, number, number] = [group.positions[v * 3], group.positions[v * 3 + 1], group.positions[v * 3 + 2]];
+		let accum = 0;
+		for (const ref of refs) {
+			const portal = root.portals[ref.portal];
+			if (!portal || portal.vertices.length < 3) continue;
+			const n = portal.normal;
+			const toPlane = n[0] * p[0] + n[1] * p[1] + n[2] * p[2] + portal.distance;
+			// Within the portal's polygon (seen along its normal), the distance to its plane, on the group's side positive;
+			// beside it, the distance to its edge.
+			const onPlane: [number, number, number] = [p[0] - n[0] * toPlane, p[1] - n[1] * toPlane, p[2] - n[2] * toPlane];
+			const distance = insidePolygon(onPlane, portal.vertices, n) ? ref.side * toPlane : distanceToEdges(p, portal.vertices);
+			if ((root.groupFlags[ref.group] ?? 0) & (WMO_GROUP_EXTERIOR | WMO_GROUP_EXTERIOR_LIT)) {
+				const fade = 1 - (distance >= 0 ? distance / PORTAL_ATTENUATION : 0);
+				if (fade > 0.001) accum += fade;
+			} else if (distance > -1) {
+				accum = 0;
+				if (distance < 1) break;
+			}
+		}
+		const opacity = accum > 0.001 ? Math.min(1, accum) : 0;
+		const o = v * 4;
+		for (let k = 0; k < 3; k++) colors[o + k] = Math.round((127 - colors[o + k]) * opacity + colors[o + k]);
+		colors[o + 3] = Math.round(opacity * 255);
+	}
+	return colors;
+}
+
+/** Whether a point in a polygon's plane is inside it, tested in the plane of the two axes the normal leans on least. */
+function insidePolygon(p: [number, number, number], polygon: [number, number, number][], normal: [number, number, number]): boolean {
+	const major = [0, 1, 2].reduce((a, b) => (Math.abs(normal[b]) > Math.abs(normal[a]) ? b : a));
+	const [u, w] = [0, 1, 2].filter((k) => k !== major);
+	let inside = false;
+	for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+		const [a, b] = [polygon[i], polygon[j]];
+		if (a[w] > p[w] !== b[w] > p[w] && p[u] < ((b[u] - a[u]) * (p[w] - a[w])) / (b[w] - a[w]) + a[u]) inside = !inside;
+	}
+	return inside;
+}
+
+/** The distance from a point to the nearest edge of a polygon. */
+function distanceToEdges(p: [number, number, number], polygon: [number, number, number][]): number {
+	let best = Infinity;
+	for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+		const [a, b] = [polygon[j], polygon[i]];
+		const ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+		const ap = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
+		const length2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
+		const t = length2 ? Math.max(0, Math.min(1, (ap[0] * ab[0] + ap[1] * ab[1] + ap[2] * ab[2]) / length2)) : 0;
+		best = Math.min(best, Math.hypot(ap[0] - ab[0] * t, ap[1] - ab[1] * t, ap[2] - ab[2] * t));
+	}
+	return best;
 }
 
 /**

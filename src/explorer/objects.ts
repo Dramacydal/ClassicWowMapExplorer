@@ -6,7 +6,7 @@ import { Blend, M2_MATERIAL_TWO_SIDED, M2_MATERIAL_UNFOGGED, M2_MATERIAL_UNLIT, 
 import { ANIM, attachmentPoints, externalSequences, m2Skeleton, sequenceAnimation, skelSkeleton, skinVertex, standAnimation, standPose, type AnimationClip, type AttachmentPoint, type BoneAnimation, type Skeleton } from '../formats/m2Pose';
 import { parseParticleEmitters, type ParticleEmitter } from '../formats/m2Particles';
 import {
-	parseWmoGroup, parseWmoRoot, WMO_GROUP_EXTERIOR_LIT, WMO_GROUP_INTERIOR, WMO_LIQUID_CELL, type WmoGroup, visibleWmoGroups, WMO_MATERIAL_TWO_SIDED, WMO_MATERIAL_UNFOGGED, WMO_MATERIAL_UNLIT, wmoInteriorWeights,
+	attenuateTransitionColors, parseWmoGroup, parseWmoRoot, WMO_DO_NOT_ATTENUATE_BY_PORTALS, WMO_GROUP_EXTERIOR_LIT, WMO_GROUP_INTERIOR, WMO_LIQUID_CELL, type WmoGroup, visibleWmoGroups, WMO_MATERIAL_TWO_SIDED, WMO_MATERIAL_UNFOGGED, WMO_MATERIAL_UNLIT, wmoInteriorWeights,
 } from '../formats/wmo';
 import type { LiquidKind } from '../formats/mh2o';
 import { TILE_SIZE } from '../formats/adt';
@@ -538,7 +538,9 @@ export async function loadWmo(storage: CascStorage, fdid: number, kindOf: (type:
 	const root = parseWmoRoot(file ?? await storage.readFile(fdid));
 	const groups = visibleWmoGroups(await Promise.all(root.groupFdids.map(async (g) => {
 		try {
-			return parseWmoGroup(await storage.readFile(g));
+			const group = parseWmoGroup(await storage.readFile(g));
+			// The older files leave the client to work out the transition vertices' colours from the portals.
+			return root.flags & WMO_DO_NOT_ATTENUATE_BY_PORTALS ? group : { ...group, colors: attenuateTransitionColors(root, group) };
 		} catch {
 			return null;
 		}
