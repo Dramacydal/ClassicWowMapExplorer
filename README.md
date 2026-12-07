@@ -13,7 +13,7 @@ You need **Windows 10 or 11** and **World of Warcraft Classic** installed.
 2. Run **MapExplorer.exe**. If Windows says *"Windows protected your PC"* (the program isn't signed),
    click **More info**, then **Run anyway**.
 3. It finds World of Warcraft by itself. If not, click **Choose your World of Warcraft folder** and pick
-   the folder that contains `_classic_` or `_classic_beta_`. The files never leave your computer.
+   the folder that contains `_classic_` or `_forever_`. The files never leave your computer.
 
 Fly with **W A S D**, hold **Shift** to go faster. Press **?** for all controls.
 
@@ -31,7 +31,7 @@ bun run dev
 
 Then open **http://localhost:5173**. It looks for the game in the usual places (Wine, Lutris, Bottles,
 Steam, Heroic on Linux; `/Applications` on macOS). If it can't find it, set `WOW_DIR` to the folder that
-contains `_classic_` or `_classic_beta_`, or choose the folder in the page:
+contains `_classic_` or `_forever_`, or choose the folder in the page:
 
 ```sh
 WOW_DIR="/path/to/World of Warcraft" bun run dev
@@ -42,9 +42,26 @@ macOS is untested.
 ## Troubleshooting
 
 - **"That isn't the World of Warcraft folder"**: pick the folder one level up, the one that
-  contains `_classic_` or `_classic_beta_`.
+  contains `_classic_` or `_forever_`.
 - **Nothing shows up**: use Chrome or Edge with hardware acceleration on and an up-to-date graphics driver.
 - **Freezes or stutter**: press **F9** right after one to save a debug log and attach it to the issue.
+
+## Encrypted maps
+
+Blizzard often ships new maps in the game files before they're released, encrypted. Map Explorer opens them
+by itself when your game has the key: in its own table of keys, or in the hotfixes it has received
+(`Cache/ADB/<locale>/DBCache.bin` of every product and locale, also the keys the server sends at the end of
+some BroadcastText rows), both read from your install.
+
+For a key your game doesn't have, put a list beside `MapExplorer.exe` (when running from source, in the
+project folder), named `tactkey…` with `.txt` or `.csv`. Either lines of a name and a key, as key lists write
+them (`D2C028CB7AC14D0B D31C74FE3705AF574888E4A230785481`; spaces, commas or semicolons between), or the two
+tables as CSV (`TactKey….csv` and `TactKeyLookup….csv`, as wow.tools exports them), which are joined by ID.
+The game's own keys come first; the lists fill in what it doesn't have.
+
+A key still missing is asked for under **Go to**, which says how many maps your install has and which key
+opens them. Click **Enter a key…** and paste it (32 hex digits); it is checked against the maps before it's
+kept. Map Explorer holds no keys itself and never fetches any. **Forget my keys** drops the ones you entered.
 
 ## For developers
 

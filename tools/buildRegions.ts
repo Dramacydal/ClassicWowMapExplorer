@@ -15,7 +15,7 @@
 //   reads the route and model from the client).
 //
 // Usage: bun run regions -- [wowDir] [product] [path/to/mangos.sqlite]
-import { execFileSync } from 'node:child_process';
+import { Database } from 'bun:sqlite';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { CascStorage } from '../src/casc/storage';
 import { DB2_FILES, loadTable } from '../src/explorer/clientDb';
@@ -28,7 +28,7 @@ import { NodeSource } from './nodeSource';
 
 const [
 	wowDir = 'C:/Program Files (x86)/World of Warcraft',
-	product = 'wow_classic_beta',
+	product = 'wowf',
 	DB = '.cache/vmangos/sqlite-dump/mangos.sqlite',
 ] = process.argv.slice(2);
 /** Final vanilla content patch (1.12). */
@@ -43,9 +43,10 @@ const TRANSPORT_KINDS: Record<number, 'ship' | 'zeppelin'> = { 3015: 'ship', 303
 /** creature_template.type: critters don't count towards an area's level. */
 const TYPE_CRITTER = 8;
 
+const db = new Database(DB, { readonly: true });
+
 function query<T>(sql: string): T[] {
-	const out = execFileSync('sqlite3', ['-json', DB, sql], { maxBuffer: 1 << 30 }).toString();
-	return out.trim() ? (JSON.parse(out) as T[]) : [];
+	return db.query(sql).all() as T[];
 }
 
 const round = (v: number, digits = 2) => Math.round(v * 10 ** digits) / 10 ** digits;

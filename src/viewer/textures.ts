@@ -2,7 +2,9 @@ import * as THREE from 'three';
 import type { TextureData, TextureFormat } from '../formats/blp';
 
 export const COMPRESSED_FORMATS: Record<Exclude<TextureFormat, 'rgba'>, THREE.CompressedPixelFormat> = {
-	dxt1: THREE.RGB_S3TC_DXT1_Format,
+	// Sent as the RGBA variant. DXT1 has one-bit alpha (leaves, fences, signs), which the RGB variant
+	// drops on OpenGL and Vulkan, leaving black where the texture is clear. Direct3D keeps it either way.
+	dxt1: THREE.RGBA_S3TC_DXT1_Format,
 	dxt3: THREE.RGBA_S3TC_DXT3_Format,
 	dxt5: THREE.RGBA_S3TC_DXT5_Format,
 };
