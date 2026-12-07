@@ -1,5 +1,7 @@
 import { expect, test } from 'bun:test';
-import { liquidKind, parseMh2o } from '../src/formats/mh2o';
+import { liquidKind, parseMh2o, type LiquidKind } from '../src/formats/mh2o';
+import { TILE_CELLS } from '../src/formats/adt';
+import { oceanCells } from '../src/explorer/liquidMesh';
 
 interface Layer {
 	chunk: number;
@@ -113,4 +115,14 @@ test('liquidKind cycles water, ocean, magma, slime and falls back to water out o
 	expect(liquidKind(20)).toBe('slime');
 	expect(liquidKind(0)).toBe('water');
 	expect(liquidKind(21)).toBe('water');
+});
+
+test('oceanCells marks only the ocean cells that exist, placed by chunk and offset', () => {
+	const kindOf = (type: number): LiquidKind => (type === 2 ? 'ocean' : 'water');
+	const ocean = { chunk: 17, type: 2, minHeight: 0, maxHeight: 0, x: 2, y: 3, width: 2, height: 1, exists: new Uint8Array([0, 1]), heights: null };
+	const river = { ...ocean, type: 1, exists: null };
+	const cells = oceanCells([ocean, river], kindOf);
+	// Chunk 17 is (1, 1): cells from (8 + 2, 8 + 3); only the second exists.
+	expect(cells[11 * TILE_CELLS + 11]).toBe(1);
+	expect(cells.reduce((a, b) => a + b, 0)).toBe(1);
 });

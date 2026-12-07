@@ -18,6 +18,12 @@ import { createTexture } from './textures';
 /** Full-detail tiles load within this distance of the camera and unload beyond the drop distance. */
 const NEAR_LOAD_DISTANCE = 900;
 const NEAR_DROP_DISTANCE = 1400;
+/** Tiles across the cell-by-cell sea mask around the camera; it moves when the camera is FINE_SEA_SLACK tiles off its centre. */
+const FINE_SEA_TILES = 10;
+const FINE_SEA_SLACK = 2;
+/** Fine sea mask values: sea, dry; 0 is not known. */
+const FINE_SEA = 255;
+const FINE_DRY = 128;
 const MAX_NEAR_IN_FLIGHT = 3;
 /** Buildings show out to this distance; scattered doodads only on full-detail tiles. */
 const WMO_DISTANCE = 3000;
@@ -62,8 +68,8 @@ interface TileState {
 	nearGround: Uint8Array | null;
 	/** AreaTable ID per chunk while the tile is detailed. */
 	areaIds: Uint32Array | null;
-	/** Chunks (y * 16 + x) the sea covers, from the tile's own ocean surfaces, once read in detail. */
-	seaChunks: Uint8Array | null;
+	/** Liquid cells the sea covers (see oceanCells), from the tile's own ocean surfaces, once read in detail. */
+	seaCells: Uint8Array | null;
 	nearLoading: boolean;
 	/** Its full-detail files couldn't be read: not tried again. */
 	nearFailed: boolean;
@@ -228,7 +234,7 @@ export class TerrainManager {
 				nearHoles: null,
 				nearGround: null,
 				areaIds: null,
-				seaChunks: null,
+				seaCells: null,
 				nearLoading: false,
 				nearFailed: false,
 				distance: Infinity,
@@ -261,7 +267,7 @@ export class TerrainManager {
 				nearHoles: null,
 				nearGround: null,
 				areaIds: null,
-				seaChunks: null,
+				seaCells: null,
 				nearLoading: false,
 				nearFailed: false,
 				distance: Infinity,
@@ -272,6 +278,8 @@ export class TerrainManager {
 
 	/** Where the open sea is: one flag per WDL cell over the continents, from buildSeaMask. */
 	private sea: { flags: Uint8Array; width: number; height: number; originX: number; originZ: number; texture: THREE.DataTexture } | null = null;
+	/** The sea cell by cell over FINE_SEA_TILES x FINE_SEA_TILES tiles from tile (tileX, tileZ), for the tiles read in detail. */
+	private fineSea: { cells: Uint8Array; tileX: number; tileZ: number; texture: THREE.DataTexture } | null = null;
 
 	/**
 	 * Works out where the open sea is, for the sea-level plane and the sea-floor tint: from the
@@ -347,15 +355,25 @@ export class TerrainManager {
 	 */
 	private applySea(t: TileState): boolean {
 		const s = this.sea;
-		if (!s || !t.seaChunks || t.continent.apart) return false;
+		if (!s || !t.seaCells || t.continent.apart) return false;
 		const cell = TILE_SIZE / WDL_CELLS;
 		const x0 = Math.round((t.originX - s.originX) / cell);
 		const z0 = Math.round((t.originZ - s.originZ) / cell);
+		const per = TILE_CELLS / WDL_CELLS;
 		let changed = false;
 		for (let j = 0; j < WDL_CELLS; j++) {
 			for (let i = 0; i < WDL_CELLS; i++) {
+				let any = false;
+				for (let y = j * per; y < (j + 1) * per && !any; y++) {
+					for (let x = i * per; x < (i + 1) * per; x++) {
+						if (t.seaCells[y * TILE_CELLS + x]) {
+							any = true;
+							break;
+						}
+					}
+				}
 				const k = (z0 + j) * s.width + x0 + i;
-				const flag = t.seaChunks[j * WDL_CELLS + i] ? 255 : 0;
+				const flag = any ? 255 : 0;
 				if (s.flags[k] !== flag) {
 					s.flags[k] = flag;
 					changed = true;
@@ -365,8 +383,56 @@ export class TerrainManager {
 		return changed;
 	}
 
+	/** Moves the fine sea mask to the camera when it has strayed from its centre, filled from the tiles read in detail. */
+	private updateFineSea(camera: THREE.Vector3): void {
+		const tileX = Math.floor(camera.x / TILE_SIZE) - FINE_SEA_TILES / 2;
+		const tileZ = Math.floor(camera.z / TILE_SIZE) - FINE_SEA_TILES / 2;
+		let f = this.fineSea;
+		if (f && Math.abs(tileX - f.tileX) < FINE_SEA_SLACK && Math.abs(tileZ - f.tileZ) < FINE_SEA_SLACK) return;
+		if (!f) {
+			const size = FINE_SEA_TILES * TILE_CELLS;
+			const cells = new Uint8Array(size * size);
+			const texture = new THREE.DataTexture(cells, size, size, THREE.RedFormat, THREE.UnsignedByteType);
+			texture.unpackAlignment = 1;
+			texture.magFilter = THREE.NearestFilter;
+			texture.minFilter = THREE.NearestFilter;
+			f = this.fineSea = { cells, tileX, tileZ, texture };
+			seaMask.uSeaFine.value = texture;
+		}
+		f.tileX = tileX;
+		f.tileZ = tileZ;
+		f.cells.fill(0);
+		for (const t of this.tiles.values()) this.writeFineSea(t);
+		f.texture.needsUpdate = true;
+		const span = FINE_SEA_TILES * TILE_SIZE;
+		seaMask.uSeaFineBounds.value.set(tileX * TILE_SIZE, tileZ * TILE_SIZE, 1 / span, 1 / span);
+	}
+
+	/** Puts a tile read in detail into the fine sea mask, if it lies in it. Returns whether it did. */
+	private writeFineSea(t: TileState): boolean {
+		const f = this.fineSea;
+		if (!f || !t.seaCells || t.continent.apart) return false;
+		const tx = Math.round(t.originX / TILE_SIZE) - f.tileX;
+		const tz = Math.round(t.originZ / TILE_SIZE) - f.tileZ;
+		if (tx < 0 || tz < 0 || tx >= FINE_SEA_TILES || tz >= FINE_SEA_TILES) return false;
+		const width = FINE_SEA_TILES * TILE_CELLS;
+		for (let y = 0; y < TILE_CELLS; y++) {
+			const row = (tz * TILE_CELLS + y) * width + tx * TILE_CELLS;
+			for (let x = 0; x < TILE_CELLS; x++) f.cells[row + x] = t.seaCells[y * TILE_CELLS + x] ? FINE_SEA : FINE_DRY;
+		}
+		return true;
+	}
+
 	/** Whether a world position is open sea (at sea level); anywhere past the continents is. */
 	isSea(x: number, z: number): boolean {
+		// A tile read in detail knows its sea cell by cell.
+		const t = this.tileAt(x, z);
+		if (t?.seaCells && !t.continent.apart) {
+			const cell = TILE_SIZE / TILE_CELLS;
+			const cx = Math.min(TILE_CELLS - 1, Math.max(0, Math.floor((x - t.originX) / cell)));
+			const cz = Math.min(TILE_CELLS - 1, Math.max(0, Math.floor((z - t.originZ) / cell)));
+			return t.seaCells[cz * TILE_CELLS + cx] > 0;
+		}
 		const s = this.sea;
 		if (!s) return true;
 		const cell = TILE_SIZE / WDL_CELLS;
@@ -487,6 +553,7 @@ export class TerrainManager {
 
 	/** Chooses which tiles need full detail, loading nearest first and dropping distant ones. */
 	update(camera: THREE.Vector3): void {
+		this.updateFineSea(camera);
 		const wanted: TileState[] = [];
 		const levels: TileState[] = [];
 		for (const t of this.tiles.values()) {
@@ -551,9 +618,10 @@ export class TerrainManager {
 			t.areaIds = tile.areaIds;
 			this.syncWalls(t);
 			// Kept after the tile drops back to low detail: it's what the map says, not a guess.
-			t.seaChunks = tile.sea;
+			t.seaCells = tile.sea;
 			this.clutter?.addTile(TerrainManager.objectKey(t), t.originX, t.originZ, tile.clutter);
 			if (this.applySea(t)) this.sea!.texture.needsUpdate = true;
+			if (this.writeFineSea(t)) this.fineSea!.texture.needsUpdate = true;
 			if (t.far) t.far.batch.setVisible(t.far.id, false);
 		} catch (e) {
 			perf.log('tile', `${name}: failed: ${(e as Error).message}`);

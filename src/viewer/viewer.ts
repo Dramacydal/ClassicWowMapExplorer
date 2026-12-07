@@ -2245,6 +2245,9 @@ export class Viewer {
 		meshes.length = 0;
 		// Inside a building's room only its own liquid counts, as in the game: the lake the building stands in doesn't reach in.
 		const room = !!this.objects.roomAt(p);
+		// A group filled to its top with no surface of its own.
+		const filled = this.objects.groupLiquidAt(p);
+		if (filled) return { surface: filled.surface, sea: false };
 		if (!room) meshes.push(...this.terrain.liquidsAt(p.x, p.z));
 		this.objects.liquidMeshes(meshes);
 		if (meshes.length) {
@@ -2280,6 +2283,9 @@ export class Viewer {
 		meshes.length = 0;
 		// Inside a building's room only its own liquid counts, as in the game: the lake the building stands in doesn't reach in.
 		const room = !!this.objects.roomAt(p);
+		// A group filled to its top with no surface of its own.
+		const filled = this.objects.groupLiquidAt(p);
+		if (filled) return filled;
 		if (!room) meshes.push(...this.terrain.liquidsAt(p.x, p.z));
 		this.objects.liquidMeshes(meshes);
 		if (meshes.length) {

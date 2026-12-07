@@ -6,7 +6,7 @@ import type { LiquidKind } from '../formats/mh2o';
 import { parseWdl, WDL_CELLS } from '../formats/wdl';
 import { DB2_FILES, footstepSounds, liquidKinds, liquidLooks, loadTable, lockKinds, type FootstepSounds, type LiquidLooks, type LockKind } from './clientDb';
 import { loadAreas, loadLighting, type AreaInfo, type LightingData } from './lighting';
-import { buildLiquidMeshes, type LiquidMesh } from './liquidMesh';
+import { buildLiquidMeshes, oceanCells, type LiquidMesh } from './liquidMesh';
 import { MusicTables, type MusicData, type WmoArea } from './music';
 import type { KnownMap, MapExplorer } from './maps';
 import { findContinents, mapWdt, MAP_INSTANCE_TYPE, MAP_NAME } from './continents';
@@ -85,7 +85,7 @@ export interface NearTile {
 	/** 128x128 cells, 1 where the terrain has a hole (cave and mine entrances). */
 	holes: Uint8Array;
 	liquids: LiquidMesh[];
-	/** 1 per chunk (y * 16 + x) the sea covers: where the tile has an ocean surface. */
+	/** 1 per liquid cell (TILE_CELLS x TILE_CELLS, see oceanCells) the sea covers: where the tile has an ocean surface. */
 	sea: Uint8Array;
 	/** AreaTable ID per chunk (y * 16 + x). */
 	areaIds: Uint32Array;
@@ -242,10 +242,7 @@ export class WorldLoader {
 		const root = parseAdtRoot(rootBytes);
 		const liquids = buildLiquidMeshes(root.liquids, kindOf);
 		const flow = liquids.length && tile.flowMap ? await this.readTexture(tile.flowMap, Infinity, false) : null;
-		const sea = new Uint8Array(256);
-		for (const l of root.liquids) {
-			if (kindOf(l.type) === 'ocean' && l.width && l.height && (!l.exists || l.exists.includes(1))) sea[l.chunk] = 1;
-		}
+		const sea = oceanCells(root.liquids, kindOf);
 		const areaIds = new Uint32Array(256);
 		for (const c of root.chunks) areaIds[c.indexY * 16 + c.indexX] = c.areaId;
 		const impassable = new Uint8Array(256);

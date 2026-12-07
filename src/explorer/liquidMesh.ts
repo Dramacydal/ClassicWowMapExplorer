@@ -1,4 +1,4 @@
-import { CHUNK_SIZE, CHUNKS_PER_TILE } from '../formats/adt';
+import { CHUNK_SIZE, CHUNKS_PER_TILE, TILE_CELLS } from '../formats/adt';
 import type { LiquidInstance, LiquidKind } from '../formats/mh2o';
 
 export interface LiquidMesh {
@@ -50,4 +50,25 @@ export function buildLiquidMeshes(liquids: LiquidInstance[], kindOf: (type: numb
 		}
 	}
 	return [...byKind].map(([kind, m]) => ({ kind, type: m.type, positions: new Float32Array(m.positions), indices: new Uint32Array(m.indices) }));
+}
+
+/**
+ * The tile's liquid cells (TILE_CELLS x TILE_CELLS, y * TILE_CELLS + x, x and y as in the tile's chunks)
+ * its ocean surfaces cover, 1 each: the sea as the game draws it, cell by cell, not chunk by chunk.
+ * MH2O gives each chunk 8x8 cells and each instance an exists bitmap over its rectangle (wowdev.wiki, ADT/v18, MH2O).
+ */
+export function oceanCells(liquids: LiquidInstance[], kindOf: (type: number) => LiquidKind): Uint8Array {
+	const cells = new Uint8Array(TILE_CELLS * TILE_CELLS);
+	for (const l of liquids) {
+		if (kindOf(l.type) !== 'ocean') continue;
+		const x0 = (l.chunk % CHUNKS_PER_TILE) * 8 + l.x;
+		const y0 = Math.floor(l.chunk / CHUNKS_PER_TILE) * 8 + l.y;
+		for (let j = 0; j < l.height; j++) {
+			for (let i = 0; i < l.width; i++) {
+				if (l.exists && !l.exists[j * l.width + i]) continue;
+				cells[(y0 + j) * TILE_CELLS + x0 + i] = 1;
+			}
+		}
+	}
+	return cells;
 }

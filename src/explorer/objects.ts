@@ -121,7 +121,16 @@ export function buildBvh(positions: Float32Array, indices: Uint32Array): Seriali
 
 export interface WmoAreas {
 	wmoId: number;
-	groups: { id: number; interior: boolean; /** MOGP flags. */ flags: number; min: [number, number, number]; max: [number, number, number] }[];
+	groups: {
+		id: number;
+		interior: boolean;
+		/** MOGP flags. */
+		flags: number;
+		min: [number, number, number];
+		max: [number, number, number];
+		/** Liquid filling the whole group up to the top of its box (see groupFill). */
+		fill?: { kind: LiquidKind; type: number };
+	}[];
 	/** For each triangle of the model's indices (its collision triangles last), the place of its group in groups. */
 	triangleGroups: Uint16Array;
 }
@@ -672,7 +681,11 @@ export async function loadWmo(storage: CascStorage, fdid: number, kindOf: (type:
 		liquids: buildWmoLiquids(groups, (root.flags & WMO_LIQUID_TYPE_IDS) !== 0, kindOf),
 		areas: {
 			wmoId: root.wmoId,
-			groups: groups.flatMap((g) => (g ? [{ id: g.groupId, interior: !!(g.flags & WMO_GROUP_INTERIOR), flags: g.flags, min: g.min, max: g.max }] : [])),
+			groups: groups.flatMap((g) => {
+				if (!g) return [];
+				const fill = groupFill(g, (root.flags & WMO_LIQUID_TYPE_IDS) !== 0, kindOf);
+				return [{ id: g.groupId, interior: !!(g.flags & WMO_GROUP_INTERIOR), flags: g.flags, min: g.min, max: g.max, ...(fill && { fill }) }];
+			}),
 			triangleGroups,
 		},
 	};
@@ -757,12 +770,49 @@ const WMO_LIQUID_TYPE_IDS = 0x4;
 /** A legacy group liquid that leaves the kind to the tile flags (not LiquidType 15, Green Lava). */
 const LEGACY_LIQUID_FROM_TILES = 15;
 
+/** MOGP flag: a basic water group liquid is WMO Ocean. */
+const WMO_GROUP_OCEAN = 0x80000;
+/** LiquidType IDs below this are basic types, turned into the WMO ones (see wmoLiquidType). */
+const FIRST_NONBASIC_LIQUID = 21;
+
+/**
+ * The liquid filling a whole group: one with a LiquidType ID in its header but no MLIQ (or one with no
+ * tiles) is filled up to the top of its box. Only with LiquidType IDs (MOHD flag 0x4), as wowdev.wiki's
+ * WMO page (MLIQ) has it.
+ */
+function groupFill(g: WmoGroup, typeIds: boolean, kindOf: (type: number) => LiquidKind): { kind: LiquidKind; type: number } | null {
+	if (!typeIds || !g.liquidType || (g.liquid && g.liquid.xTiles > 0 && g.liquid.yTiles > 0)) return null;
+	const type = modernLiquidType(g.liquidType, g.flags);
+	const kind = kindOf(type);
+	// WMO "ocean" isn't at sea level; it counts as water.
+	return { kind: kind === 'ocean' ? 'water' : kind, type };
+}
+
+/**
+ * A group's LiquidType ID as the client takes it (MOHD flag 0x4): a basic one (below 21) becomes the WMO
+ * one, and WMO Water in an interior group is drawn as WMO Water - Interior (wowdev.wiki, WMO, MLIQ).
+ */
+function modernLiquidType(liquidType: number, groupFlags: number): number {
+	if (liquidType >= FIRST_NONBASIC_LIQUID) return liquidType;
+	const type = wmoLiquidType(liquidType - 1, groupFlags);
+	return type === WMO_WATER && groupFlags & WMO_GROUP_INTERIOR ? WMO_WATER_INTERIOR : type;
+}
+
+const WMO_WATER = 13;
+const WMO_WATER_INTERIOR = 17;
+
+/** A basic liquid type (0 water, 1 ocean, 2 magma, 3 slime, cycling) as the WMO LiquidType: WMO Water 13 (WMO Ocean 14 with WMO_GROUP_OCEAN), WMO Ocean 14, WMO Magma 19, WMO Slime 20. */
+function wmoLiquidType(basic: number, groupFlags: number): number {
+	return [groupFlags & WMO_GROUP_OCEAN ? 14 : 13, 14, 19, 20][basic & 3];
+}
+
 /**
  * Liquid surfaces (MLIQ) of a WMO's groups, merged per kind, in WMO space. typeIds: the groups'
  * liquid values are LiquidType IDs; in older files (Classic's) they're legacy types.
  */
 function buildWmoLiquids(groups: (WmoGroup | null)[], typeIds: boolean, kindOf: (type: number) => LiquidKind): LiquidMesh[] {
-	const byKind = new Map<LiquidKind, { type: number; positions: number[]; indices: number[] }>();
+	// One mesh per kind and type, since the type sets the look.
+	const byKind = new Map<string, { kind: LiquidKind; type: number; positions: number[]; indices: number[] }>();
 	for (const g of groups) {
 		const l = g?.liquid;
 		if (!g || !l || l.xVerts < 2 || l.yVerts < 2) continue;
@@ -774,12 +824,15 @@ function buildWmoLiquids(groups: (WmoGroup | null)[], typeIds: boolean, kindOf: 
 				// magma and slime from 1; without one (or with 15), the tile flags hold the legacy type.
 				const fromTiles = !g.liquidType || (!typeIds && g.liquidType === LEGACY_LIQUID_FROM_TILES);
 				const legacy = fromTiles ? flags & 3 : (g.liquidType - 1) & 3;
-				let kind = typeIds && !fromTiles ? kindOf(g.liquidType) : LEGACY_LIQUIDS[legacy];
+				const modern = typeIds && !fromTiles;
+				// Legacy types 0-3 are LiquidType IDs 1-4.
+				const type = modern ? modernLiquidType(g.liquidType, g.flags) : legacy + 1;
+				let kind = modern ? kindOf(type) : LEGACY_LIQUIDS[legacy];
 				// WMO "ocean" isn't at sea level; draw it as water.
 				if (kind === 'ocean') kind = 'water';
-				// Legacy types 0-3 are LiquidType IDs 1-4.
-				const mesh = byKind.get(kind) ?? { type: typeIds && !fromTiles ? g.liquidType : legacy + 1, positions: [], indices: [] };
-				byKind.set(kind, mesh);
+				const key = `${kind}:${type}`;
+				const mesh = byKind.get(key) ?? { kind, type, positions: [], indices: [] };
+				byKind.set(key, mesh);
 				const base = mesh.positions.length / 3;
 				for (const [dx, dy] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
 					const h = l.heights[(ty + dy) * l.xVerts + tx + dx];
@@ -790,5 +843,5 @@ function buildWmoLiquids(groups: (WmoGroup | null)[], typeIds: boolean, kindOf: 
 			}
 		}
 	}
-	return [...byKind].map(([kind, m]) => ({ kind, type: m.type, positions: new Float32Array(m.positions), indices: new Uint32Array(m.indices) }));
+	return [...byKind.values()].map((m) => ({ kind: m.kind, type: m.type, positions: new Float32Array(m.positions), indices: new Uint32Array(m.indices) }));
 }

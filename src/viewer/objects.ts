@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { acceleratedRaycast, MeshBVH } from 'three-mesh-bvh';
 import type { ModelData, ModelMaterial, ObjectKind, Placement, WmoAreas } from '../explorer/objects';
 import { WMO_GROUP_EXTERIOR, WMO_GROUP_NOT_A_ROOM } from '../formats/wmo';
+import type { LiquidKind } from '../formats/mh2o';
 import type { SpawnInfo } from '../explorer/spawns';
 import type { AsyncStorageApi } from '../worker/protocol';
 import { createModelMaterial, createSkinnedDepthMaterial, type SkinUniforms } from './modelMaterials';
@@ -168,6 +169,12 @@ const ROOM_PROBE = 1760;
 /** How long (ms) an answer about a point is kept, since several things ask about the same point in a frame. Not from the client. */
 const ROOM_CACHE_MS = 250;
 const ROOM_DOWN = new THREE.Vector3(0, -1, 0);
+
+/** The room a point is in (null outdoors) and the liquid filling its group, with the fill's top in world space. */
+interface FoundRoom {
+	room: { wmoId: number; nameSet: number; groupId: number } | null;
+	fill: { kind: LiquidKind; type: number; surface: number } | null;
+}
 /** How far (yards) a point may be outside a group's box and still count as in it: a point on the floor sits on its edge. */
 const ROOM_BOX_MARGIN = 0.5;
 
@@ -1206,7 +1213,7 @@ export class ObjectManager {
 	}
 
 	private readonly roomRay = new THREE.Raycaster();
-	private readonly roomCache = new Map<string, { room: { wmoId: number; nameSet: number; groupId: number } | null; at: number }>();
+	private readonly roomCache = new Map<string, { found: FoundRoom; at: number }>();
 
 	/**
 	 * The room (WMO group) a point is in, found as the game finds the viewer's: the first group,
@@ -1216,24 +1223,34 @@ export class ObjectManager {
 	 * things ask about the same point in a frame.
 	 */
 	roomAt(at: THREE.Vector3): { wmoId: number; nameSet: number; groupId: number } | null {
+		return this.locate(at).room;
+	}
+
+	/** The liquid filling the group a point is in (see WmoAreas fill), if the point is below its top. */
+	groupLiquidAt(at: THREE.Vector3): { kind: LiquidKind; type: number; surface: number } | null {
+		const fill = this.locate(at).fill;
+		return fill && at.y < fill.surface ? fill : null;
+	}
+
+	private locate(at: THREE.Vector3): FoundRoom {
 		const now = performance.now();
 		const key = `${Math.round(at.x * 4)},${Math.round(at.y * 4)},${Math.round(at.z * 4)}`;
 		const cached = this.roomCache.get(key);
-		if (cached && now - cached.at < ROOM_CACHE_MS) return cached.room;
+		if (cached && now - cached.at < ROOM_CACHE_MS) return cached.found;
 		if (this.roomCache.size > 64) this.roomCache.clear();
-		const room = this.findRoom(at);
-		this.roomCache.set(key, { room, at: now });
-		return room;
+		const found = this.findRoom(at);
+		this.roomCache.set(key, { found, at: now });
+		return found;
 	}
 
-	private findRoom(at: THREE.Vector3): { wmoId: number; nameSet: number; groupId: number } | null {
+	private findRoom(at: THREE.Vector3): FoundRoom {
 		// The ground only limits the search if it is below the point; a point under the ground (a room dug into a hill or the lake bed) has the ray down meet no terrain.
 		const surface = this.groundAt(at.x, at.z);
 		const ground = surface < at.y ? surface : -Infinity;
 		this.roomRay.set(at, ROOM_DOWN);
 		this.roomRay.far = ROOM_PROBE;
 		this.roomRay.firstHitOnly = false;
-		let best: { distance: number; wmoId: number; nameSet: number; group: WmoAreas['groups'][number] } | null = null;
+		let best: { distance: number; wmoId: number; nameSet: number; group: WmoAreas['groups'][number]; matrix: THREE.Matrix4 | undefined } | null = null;
 		const centre = new THREE.Vector3();
 		const local = new THREE.Vector3();
 		const inverse = new THREE.Matrix4();
@@ -1266,12 +1283,21 @@ export class ObjectManager {
 				// otherwise a roof far below, seen from high over a town, would put the camera indoors.
 				const matrix = key === undefined ? undefined : entry.instances.get(key);
 				if (matrix && !insideBox(local.copy(at).applyMatrix4(inverse.copy(matrix).invert()), group.min, group.max)) continue;
-				best = { distance: hit.distance, wmoId: areas.wmoId, nameSet: (key && this.objects.get(key)?.placement.nameSet) || 0, group };
+				best = { distance: hit.distance, wmoId: areas.wmoId, nameSet: (key && this.objects.get(key)?.placement.nameSet) || 0, group, matrix };
 				break;
 			}
 		}
-		if (!best || best.group.flags & WMO_GROUP_EXTERIOR) return null;
-		return { wmoId: best.wmoId, nameSet: best.nameSet, groupId: best.group.id };
+		if (!best) return { room: null, fill: null };
+		let fill: FoundRoom['fill'] = null;
+		const liquid = best.group.fill;
+		if (liquid && best.matrix) {
+			// The top of the group's box straight above the point, in world space.
+			local.copy(at).applyMatrix4(inverse.copy(best.matrix).invert());
+			local.z = best.group.max[2];
+			fill = { ...liquid, surface: local.applyMatrix4(best.matrix).y };
+		}
+		const room = best.group.flags & WMO_GROUP_EXTERIOR ? null : { wmoId: best.wmoId, nameSet: best.nameSet, groupId: best.group.id };
+		return { room, fill };
 	}
 
 	private static readonly AXES = [

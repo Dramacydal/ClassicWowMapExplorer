@@ -28,6 +28,13 @@ export const seaMask = {
 	 * the camera is over, so it can be seen and entered though the sea would cover it.
 	 */
 	uSeaHole: { value: new THREE.Vector4(0, 0, 0, 0) },
+	/**
+	 * The sea cell by cell around the camera, over the tiles read in detail: 1 sea, 0.5 dry, 0 not known
+	 * (the coarse mask holds). Unfiltered, since the game's sea ends at its cells.
+	 */
+	uSeaFine: { value: white as THREE.Texture },
+	/** World x and z of the fine mask's corner, and 1 / its size in yards; z 0 while there's none. */
+	uSeaFineBounds: { value: new THREE.Vector4(0, 0, 0, 0) },
 };
 
 // The mask at a world position; outside it, the given value (sea for the plane, which reaches
@@ -36,10 +43,19 @@ const SEA_MASK = /* glsl */ `
 uniform sampler2D uSeaMask;
 uniform vec4 uSeaBounds;
 uniform vec4 uSeaHole;
+uniform sampler2D uSeaFine;
+uniform vec4 uSeaFineBounds;
 bool inSeaHole(vec2 xz) {
 	return xz.x > uSeaHole.x && xz.y > uSeaHole.y && xz.x < uSeaHole.z && xz.y < uSeaHole.w;
 }
 float seaAt(vec2 xz, float outside) {
+	if (uSeaFineBounds.z > 0.0) {
+		vec2 cell = (xz - uSeaFineBounds.xy) * uSeaFineBounds.zw;
+		if (cell.x >= 0.0 && cell.y >= 0.0 && cell.x <= 1.0 && cell.y <= 1.0) {
+			float known = texture2D(uSeaFine, cell).r;
+			if (known > 0.25) return known > 0.75 ? 1.0 : 0.0;
+		}
+	}
 	vec2 uv = (xz - uSeaBounds.xy) * uSeaBounds.zw;
 	if (uSeaBounds.z == 0.0) return 1.0;
 	if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) return outside;
