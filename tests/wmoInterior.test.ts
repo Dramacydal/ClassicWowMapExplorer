@@ -16,20 +16,20 @@ function group(alphas: number[], transBatchCount: number, intBatchCount: number)
 	};
 }
 
-test('the interior batches of a group are lit by the interior light alone, whatever their vertex alpha', () => {
-	// One transition batch, two interior ones, one exterior one.
-	const weights = wmoInteriorWeights(group([0, 255, 0, 0], 1, 2), 12);
-	expect([...weights.slice(3, 9)]).toEqual([1, 1, 1, 1, 1, 1]);
+test('the interior and exterior batches of a group are lit by the interior light alone, whatever their vertex alpha', () => {
+	// One transition batch, two interior ones, one exterior one; all but the transition batch's alpha say daylight.
+	const weights = wmoInteriorWeights(group([0, 255, 255, 255], 1, 2), 12);
+	expect([...weights.slice(3, 12)]).toEqual(new Array(9).fill(1));
 });
 
-test('in the transition and exterior batches the vertex alpha is how much of the daylight a vertex gets', () => {
-	const weights = wmoInteriorWeights(group([0, 255, 255, 51], 1, 2), 12);
-	// Transition batch, alpha 0: interior.
+test('in the transition batches the vertex alpha is how much of the daylight a vertex gets', () => {
+	const weights = wmoInteriorWeights(group([0, 51, 255, 0], 3, 1), 12);
+	// Alpha 0: interior.
 	expect([...weights.slice(0, 3)]).toEqual([1, 1, 1]);
-	// Exterior batch, alpha 51: four fifths interior.
-	for (const w of weights.slice(9, 12)) expect(w).toBeCloseTo(0.8, 5);
-	// Alpha 255 in a transition batch: daylight.
-	expect([...wmoInteriorWeights(group([255, 0, 0, 0], 1, 3), 12).slice(0, 3)]).toEqual([0, 0, 0]);
+	// Alpha 51: four fifths interior.
+	for (const w of weights.slice(3, 6)) expect(w).toBeCloseTo(0.8, 5);
+	// Alpha 255: daylight.
+	expect([...weights.slice(6, 9)]).toEqual([0, 0, 0]);
 });
 
 test('a group without vertex colours, and vertices no batch uses, count as interior', () => {

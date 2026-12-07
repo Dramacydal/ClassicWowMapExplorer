@@ -8,7 +8,7 @@ export const WMO_MATERIAL_CLAMP_T = 0x80;
 
 export const WMO_GROUP_HAS_VERTEX_COLORS = 0x4;
 export const WMO_GROUP_EXTERIOR = 0x8;
-/** An interior group lit as outdoors, by the daylight (the client's EXTERIOR_LIT). */
+/** An interior group lit as outdoors, by the daylight (the client's EXTERIOR_LIT; https://wowdev.wiki/WMO#group_flags). */
 export const WMO_GROUP_EXTERIOR_LIT = 0x40;
 export const WMO_GROUP_UNREACHABLE = 0x80;
 export const WMO_GROUP_INTERIOR = 0x2000;
@@ -81,7 +81,7 @@ export interface WmoGroup {
 	batches: WmoBatch[];
 	/**
 	 * The batches come in three runs (MOGP): first the transition batches (round the portals), then the interior ones,
-	 * then the exterior ones; these are how many there are of the first two.
+	 * then the exterior ones; these are how many there are of the first two (https://wowdev.wiki/WMO#MOGP_chunk).
 	 */
 	transBatchCount: number;
 	intBatchCount: number;
@@ -312,27 +312,29 @@ export function parseWmoGroup(bytes: Uint8Array): WmoGroup {
 }
 
 /**
- * How much of the interior light each vertex of a group gets, 0-1, against the daylight: as the client's WMO shader
- * has it, the alpha of the first MOCV set is how much of the daylight a vertex gets (1 outdoors), and only in the
- * transition and exterior batches; the interior batches are lit by the interior light alone, whatever their alpha.
+ * How much of the interior light each vertex of a group gets, 0-1, against the daylight. In the client's WMO shader
+ * the alpha of the first MOCV set is how much of the daylight a vertex gets (1 outdoors), but the client first
+ * rewrites it (CMapObjGroup::FixColorVertexAlpha): in the interior and exterior batches to 255 in an exterior group
+ * and 0 in the others, so in an interior group only the transition batches (round the portals) keep theirs.
  * Vertices no batch uses (collision) count as interior.
+ * See https://wowdev.wiki/WMO#CMapObjGroup::FixColorVertexAlpha; the shader, as reimplemented in WebWowViewerCpp:
+ * https://github.com/Deamon87/WebWowViewerCpp/blob/master/wowViewerLib/shaders/slang/forwardRendering/wmoShader.frag.slang
  */
-export function wmoInteriorWeights(group: Pick<WmoGroup, 'colors' | 'indices' | 'batches' | 'transBatchCount' | 'intBatchCount'>, vertexCount: number): Float32Array {
+export function wmoInteriorWeights(group: Pick<WmoGroup, 'colors' | 'indices' | 'batches' | 'transBatchCount'>, vertexCount: number): Float32Array {
 	const weights = new Float32Array(vertexCount).fill(1);
 	const alpha = group.colors;
 	if (!alpha) return weights;
-	const interiorEnd = group.transBatchCount + group.intBatchCount;
-	const isInterior = (b: number) => b >= group.transBatchCount && b < interiorEnd;
+	const isTransition = (b: number) => b < group.transBatchCount;
 	group.batches.forEach((batch, b) => {
-		if (isInterior(b)) return;
+		if (!isTransition(b)) return;
 		for (let i = batch.indexStart; i < batch.indexStart + batch.indexCount; i++) {
 			const v = group.indices[i];
 			weights[v] = 1 - (alpha[v * 4 + 3] ?? 0) / 255;
 		}
 	});
-	// A vertex an interior batch uses too is interior.
+	// A vertex an interior or exterior batch uses too is interior.
 	group.batches.forEach((batch, b) => {
-		if (!isInterior(b)) return;
+		if (isTransition(b)) return;
 		for (let i = batch.indexStart; i < batch.indexStart + batch.indexCount; i++) weights[group.indices[i]] = 1;
 	});
 	return weights;
