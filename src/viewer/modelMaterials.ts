@@ -20,6 +20,17 @@ export interface SkinUniforms {
 }
 
 /**
+ * Sets the colour a material that glows at night (see createModelMaterial) glows with, for a strength 0-1 from
+ * nightGlowStrength: the client's, in the colour's own bytes, the material's colour times the strength, halved.
+ */
+export function setNightGlow(material: THREE.Material, strength: number): void {
+	const color = material.userData.nightGlow as [number, number, number] | undefined;
+	if (!color || !(material instanceof THREE.MeshLambertMaterial)) return;
+	const k = (strength * 0.5) / 255;
+	material.emissive.setRGB(color[0] * k, color[1] * k, color[2] * k, THREE.SRGBColorSpace);
+}
+
+/**
  * A material for one M2 or WMO batch, following the file's blend mode and flags. baked: the
  * geometry has a 'baked' attribute (WMO interior lighting), see applyBakedLighting. skin: the
  * model is animated on the GPU (see applyModelAnimation).
@@ -36,6 +47,12 @@ export function createModelMaterial(m: ModelMaterial, texture: THREE.Texture | n
 		transparent: m.opacity < 1,
 	};
 	const material = m.unlit ? new THREE.MeshBasicMaterial(params) : new THREE.MeshLambertMaterial(params);
+	// What glows at night (lit windows) shows its texture brighter, by the colour set in setNightGlow (black until then).
+	if (m.nightGlow && material instanceof THREE.MeshLambertMaterial) {
+		material.emissive.setRGB(0, 0, 0);
+		material.emissiveMap = texture;
+		material.userData.nightGlow = [(m.nightGlow >> 16) & 0xff, (m.nightGlow >> 8) & 0xff, m.nightGlow & 0xff];
+	}
 	if (baked && material instanceof THREE.MeshLambertMaterial) applyBakedLighting(material);
 	else if (skin || m.uvScroll) applyModelAnimation(material, skin, m.uvScroll ?? null);
 

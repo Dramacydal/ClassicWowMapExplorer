@@ -6,7 +6,7 @@ import { Blend, M2_MATERIAL_TWO_SIDED, M2_MATERIAL_UNFOGGED, M2_MATERIAL_UNLIT, 
 import { ANIM, attachmentPoints, externalSequences, m2Skeleton, sequenceAnimation, skelSkeleton, skinVertex, standAnimation, standPose, type AnimationClip, type AttachmentPoint, type BoneAnimation, type Skeleton } from '../formats/m2Pose';
 import { parseParticleEmitters, type ParticleEmitter } from '../formats/m2Particles';
 import {
-	parseWmoGroup, parseWmoRoot, WMO_GROUP_INTERIOR, WMO_LIQUID_CELL, type WmoGroup, visibleWmoGroups, WMO_MATERIAL_TWO_SIDED, WMO_MATERIAL_UNFOGGED, WMO_MATERIAL_UNLIT,
+	parseWmoGroup, parseWmoRoot, WMO_GROUP_INTERIOR, WMO_LIQUID_CELL, type WmoGroup, visibleWmoGroups, WMO_MATERIAL_TWO_SIDED, WMO_MATERIAL_UNFOGGED, WMO_MATERIAL_UNLIT, WMO_SHADER_DIFFUSE_EMISSIVE, wmoGlowStrength,
 } from '../formats/wmo';
 import type { LiquidKind } from '../formats/mh2o';
 import { TILE_SIZE } from '../formats/adt';
@@ -49,6 +49,8 @@ export interface ModelMaterial {
 	opacity: number;
 	/** Steady texture scroll in texture units per second (fire, lava, waterfalls). */
 	uvScroll?: [number, number];
+	/** 0xRRGGBB a building's material glows with at night, at full night (lit windows). */
+	nightGlow?: number;
 	/** Never drawn: a building's collision-only triangles, there to be walked on and bumped into. */
 	collision?: true;
 	/** Buildings: the TerrainType it's made of, for what footsteps on it sound like (0 none). */
@@ -576,6 +578,8 @@ export async function loadWmo(storage: CascStorage, fdid: number, kindOf: (type:
 	const collision = new Uint32Array(collisionSize);
 	const collisionGroups = new Uint16Array(collisionSize / 3);
 	let collisionFilled = 0;
+	// What glows (a glowing material's second texture), by material and strength: the indices of its batches in every group.
+	const glows = new Map<string, { material: number; strength: number; indices: number[] }>();
 	let base = 0;
 	let groupPlace = -1;
 	for (const g of groups) {
@@ -602,6 +606,15 @@ export async function loadWmo(storage: CascStorage, fdid: number, kindOf: (type:
 			groupsByMaterial.get(batch.material)!.fill(groupPlace, at / 3, (at + batch.indexCount) / 3);
 			for (let i = batch.indexStart; i < batch.indexStart + batch.indexCount; i++) list[at++] = g.indices[i] + base;
 			filled.set(batch.material, at);
+			const glowing = root.materials[batch.material];
+			if (glowing?.shader === WMO_SHADER_DIFFUSE_EMISSIVE && glowing.texture2 && !root.namedTextures) {
+				const strength = wmoGlowStrength(g, batch);
+				if (strength < 8) continue;
+				const key = `${batch.material}:${strength}`;
+				const glow = glows.get(key) ?? { material: batch.material, strength, indices: [] };
+				for (let i = batch.indexStart; i < batch.indexStart + batch.indexCount; i++) glow.indices.push(g.indices[i] + base);
+				glows.set(key, glow);
+			}
 		}
 		for (const t of g.collisionOnly) {
 			collisionGroups[collisionFilled / 3] = groupPlace;
@@ -623,6 +636,7 @@ export async function loadWmo(storage: CascStorage, fdid: number, kindOf: (type:
 	});
 	let indexTotal = collision.length;
 	for (const [, list] of layout) indexTotal += list.length;
+	for (const glow of glows.values()) indexTotal += glow.indices.length;
 	const indexArray = new Uint32Array(indexTotal);
 	const triangleGroups = new Uint16Array(indexTotal / 3);
 	let indexCount = 0;
@@ -645,8 +659,23 @@ export async function loadWmo(storage: CascStorage, fdid: number, kindOf: (type:
 				unfogged: !!(m && m.flags & WMO_MATERIAL_UNFOGGED),
 				opacity: 1,
 				ground: m?.ground ?? 0,
+				nightGlow: m?.sidn || undefined,
 			},
 		});
+	}
+
+	// The glow over the triangles that have it, added to what's drawn there, unlit: after the rest, so the shadow pass's
+	// ranges stay as they are (an added batch casts no shadow).
+	for (const { material, strength, indices } of glows.values()) {
+		const m = root.materials[material];
+		indexArray.set(indices, indexCount);
+		batches.push({
+			start: indexCount,
+			count: indices.length,
+			order: 2,
+			material: { texture: m.texture2, blend: Blend.Add, twoSided: !!(m.flags & WMO_MATERIAL_TWO_SIDED), unlit: true, unfogged: !!(m.flags & WMO_MATERIAL_UNFOGGED), opacity: strength / 255 },
+		});
+		indexCount += indices.length;
 	}
 
 	// Last, so the shadow pass's ranges above stay as they are; never drawn, but in the ray-cast structure.

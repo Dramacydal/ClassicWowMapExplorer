@@ -5,6 +5,10 @@ export const WMO_MATERIAL_UNFOGGED = 0x2;
 export const WMO_MATERIAL_TWO_SIDED = 0x4;
 export const WMO_MATERIAL_CLAMP_S = 0x40;
 export const WMO_MATERIAL_CLAMP_T = 0x80;
+/** Self-illuminated day and night: the material shows its sidnColor at night (the lit windows of an inn). */
+export const WMO_MATERIAL_SIDN = 0x10;
+/** The material shader (MOMT) whose second texture glows: MapObjDiffuseEmissive, the windows of Orgrimmar. */
+export const WMO_SHADER_DIFFUSE_EMISSIVE = 9;
 
 export const WMO_GROUP_HAS_VERTEX_COLORS = 0x4;
 export const WMO_GROUP_EXTERIOR = 0x8;
@@ -27,6 +31,10 @@ export interface WmoMaterial {
 	shader: number;
 	blend: number;
 	texture: number;
+	/** The second texture (file ID, or a name offset in old files), 0 for none. */
+	texture2: number;
+	/** 0xRRGGBB it glows with at night (a material with the SIDN flag), 0 for none. */
+	sidn: number;
 	/** TerrainType it's made of, for footsteps (0 none). */
 	ground: number;
 }
@@ -75,6 +83,8 @@ export interface WmoGroup {
 	uvs: Float32Array;
 	/** RGBA 0-255 (first MOCV set), or null. */
 	colors: Uint8Array | null;
+	/** The alpha of each vertex in the second MOCV set (how strongly a glowing material glows there), or null if the group has no second set. */
+	colors2Alpha: Uint8Array | null;
 	indices: Uint16Array | Uint32Array;
 	batches: WmoBatch[];
 	/**
@@ -116,7 +126,7 @@ export function parseWmoRoot(bytes: Uint8Array): WmoRoot {
 	if (momt) {
 		for (let i = 0; i < momt.size / 64; i++) {
 			const o = momt.offset + i * 64;
-			materials.push({ flags: view.getUint32(o, true), shader: view.getUint32(o + 4, true), blend: view.getUint32(o + 8, true), texture: view.getUint32(o + 12, true), ground: view.getUint32(o + 32, true) });
+			materials.push({ flags: view.getUint32(o, true), shader: view.getUint32(o + 4, true), blend: view.getUint32(o + 8, true), texture: view.getUint32(o + 12, true), texture2: view.getUint32(o + 24, true), sidn: view.getUint32(o, true) & WMO_MATERIAL_SIDN ? view.getUint32(o + 16, true) & 0xffffff : 0, ground: view.getUint32(o + 32, true) });
 		}
 	}
 
@@ -214,6 +224,7 @@ export function parseWmoGroup(bytes: Uint8Array): WmoGroup {
 		normals: new Float32Array(0),
 		uvs: new Float32Array(0),
 		colors: null,
+		colors2Alpha: null,
 		indices: new Uint16Array(0),
 		batches: [],
 		collisionOnly: [],
@@ -237,6 +248,10 @@ export function parseWmoGroup(bytes: Uint8Array): WmoGroup {
 				if (group.uvs.length === 0) group.uvs = floats(c);
 				break;
 			case 'MOCV':
+				if (group.colors && !group.colors2Alpha) {
+					group.colors2Alpha = new Uint8Array(c.size / 4);
+					for (let i = 0; i < group.colors2Alpha.length; i++) group.colors2Alpha[i] = bytes[c.offset + i * 4 + 3];
+				}
 				if (!group.colors) {
 					// BGRA -> RGBA
 					const colors = new Uint8Array(c.size);
@@ -299,4 +314,17 @@ export function parseWmoGroup(bytes: Uint8Array): WmoGroup {
 		}
 	}
 	return group;
+}
+
+/**
+ * How strongly a batch's glowing material glows, 0-255: the mean alpha of the second MOCV set over the
+ * vertices its triangles use (it is the same on all of a batch's in the files), or full when the group has no
+ * second set.
+ */
+export function wmoGlowStrength(group: Pick<WmoGroup, 'indices' | 'colors2Alpha'>, batch: WmoBatch): number {
+	const alpha = group.colors2Alpha;
+	if (!alpha) return 255;
+	let sum = 0;
+	for (let i = batch.indexStart; i < batch.indexStart + batch.indexCount; i++) sum += alpha[group.indices[i]] ?? 255;
+	return batch.indexCount ? Math.round(sum / batch.indexCount) : 0;
 }

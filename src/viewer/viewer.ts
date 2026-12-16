@@ -26,6 +26,7 @@ import { setWalkableShown } from './walkable';
 import { mouseSpeed, setMouseSpeed } from './look';
 import { MapLabels } from './mapLabels';
 import { DAY, LightFade, Lighting, Sky, sunDirection } from './lighting';
+import { nightGlowStrength } from './nightGlow';
 import { MusicPlayer, type MusicTarget } from './music';
 import { Nameplates, type Plate, type Side } from './nameplates';
 import { CLUTTER_RANGE_DEFAULT, ClutterManager } from './clutter';
@@ -2128,6 +2129,7 @@ export class Viewer {
 		if (building) seaMask.uSeaHole.value.set(building.min.x, building.min.y, building.max.x, building.max.y);
 		else seaMask.uSeaHole.value.set(0, 0, 0, 0);
 		const t = this.timeOfDay();
+		this.objects?.setNightGlow(nightGlowStrength(t));
 		const sunDir = sunDirection(t);
 		const where = this.wowPosition();
 		// The open sea between the laid-out maps belongs to no map: the Eastern Kingdoms' outdoor

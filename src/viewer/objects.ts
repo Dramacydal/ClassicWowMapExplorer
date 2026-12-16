@@ -4,7 +4,7 @@ import type { ModelData, ModelMaterial, ObjectKind, Placement, WmoAreas } from '
 import { WMO_GROUP_EXTERIOR, WMO_GROUP_NOT_A_ROOM } from '../formats/wmo';
 import type { SpawnInfo } from '../explorer/spawns';
 import type { AsyncStorageApi } from '../worker/protocol';
-import { createModelMaterial, createSkinnedDepthMaterial, type SkinUniforms } from './modelMaterials';
+import { createModelMaterial, createSkinnedDepthMaterial, setNightGlow, type SkinUniforms } from './modelMaterials';
 import { applyWalkable } from './walkable';
 import { UNSEEN_OPACITY, WALL_MATERIAL, WMO_NEAR, bareTriangles, doodadNear, surfaceTree, type IndexRange } from './invisibleWalls';
 import { Blend } from '../formats/m2';
@@ -967,17 +967,31 @@ export class ObjectManager {
 	 */
 	private readonly sharedMaterials = new Map<string, { material: THREE.Material; refs: number }>();
 	private readonly sharedKeys = new WeakMap<THREE.Material, string>();
+	/** The materials that glow at night, and how strongly they do now (0-1). */
+	private readonly glowing = new Set<THREE.Material>();
+	private nightGlow = 0;
+
+	/** Sets how strongly what glows at night (the lit windows of buildings) glows, from nightGlowStrength. */
+	setNightGlow(strength: number): void {
+		if (Math.abs(strength - this.nightGlow) < 0.004 && strength !== 0 && strength !== 1) return;
+		this.nightGlow = strength;
+		for (const material of this.glowing) setNightGlow(material, strength);
+	}
 
 	private acquireMaterial(building: boolean, m: ModelMaterial, texture: THREE.Texture | null, baked: boolean, skin: SkinUniforms | null): THREE.Material {
 		const create = () => {
 			const material = createModelMaterial(m, texture, baked, skin);
+			if (m.nightGlow) {
+				this.glowing.add(material);
+				setNightGlow(material, this.nightGlow);
+			}
 			// Walkable slopes show on buildings, whose drawn triangles are what's walked on (a doodad's collision mesh isn't drawn).
 			if (building) applyWalkable(material);
 			return material;
 		};
 		if (skin || m.uvScroll || m.collision) return create();
 		// Everything createModelMaterial (and applyWalkable) goes by.
-		const key = `${building ? 1 : 0}:${texture?.id ?? 0}:${baked ? 1 : 0}:${m.blend}:${m.twoSided ? 1 : 0}:${m.unlit ? 1 : 0}:${m.unfogged ? 1 : 0}:${m.opacity}`;
+		const key = `${building ? 1 : 0}:${texture?.id ?? 0}:${baked ? 1 : 0}:${m.blend}:${m.twoSided ? 1 : 0}:${m.unlit ? 1 : 0}:${m.unfogged ? 1 : 0}:${m.opacity}:${m.nightGlow ?? 0}`;
 		let shared = this.sharedMaterials.get(key);
 		if (!shared) {
 			shared = { material: create(), refs: 0 };
@@ -992,11 +1006,13 @@ export class ObjectManager {
 		const key = this.sharedKeys.get(material);
 		const shared = key === undefined ? undefined : this.sharedMaterials.get(key);
 		if (!shared) {
+			this.glowing.delete(material);
 			material.dispose();
 			return;
 		}
 		if (--shared.refs > 0) return;
 		this.sharedMaterials.delete(key!);
+		this.glowing.delete(material);
 		material.dispose();
 	}
 
