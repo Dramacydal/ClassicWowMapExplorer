@@ -242,11 +242,41 @@ function arr(view: DataView, base: number, at: number): { count: number; offset:
 	return { count: view.getUint32(base + at, true), offset: view.getUint32(base + at + 4, true) };
 }
 
-/** Reads the first value of an M2Track's first animation, or null if the track is empty. */
-function firstTrackValue(view: DataView, base: number, track: number, read: (at: number) => number): number | null {
+const SEQUENCE_SIZE = 64;
+/** Sequence flags: its keys are in this file, and it stands for another (the uint16 at 60). */
+const SEQUENCE_EMBEDDED = 0x20;
+const SEQUENCE_ALIAS = 0x40;
+
+/**
+ * The sequence a placed model plays, Stand (AnimationData 0), whose keys say how its layers look and move: not always
+ * the first, a door's being its opening. The first when the model lists none here or keeps Stand's keys elsewhere.
+ */
+function standSequence(view: DataView, base: number): number {
+	const seqs = arr(view, base, 0x1c);
+	const at = (i: number) => base + seqs.offset + i * SEQUENCE_SIZE;
+	for (let i = 0; i < seqs.count; i++) {
+		if (view.getUint16(at(i), true) !== 0 || view.getUint16(at(i) + 2, true) !== 0) continue;
+		let seq = i;
+		for (let hops = 0; hops < 8 && view.getUint32(at(seq) + 12, true) & SEQUENCE_ALIAS; hops++) {
+			const next = view.getUint16(at(seq) + 60, true);
+			if (next >= seqs.count) break;
+			seq = next;
+		}
+		return view.getUint32(at(seq) + 12, true) & SEQUENCE_EMBEDDED ? seq : 0;
+	}
+	return 0;
+}
+
+/** Which of a track's lists of keys plays in the sequence: a track on a global sequence has the one. */
+function keyList(view: DataView, base: number, track: number, sequence: number, lists: number): number {
+	return view.getInt16(base + track + 2, true) >= 0 || sequence >= lists ? 0 : sequence;
+}
+
+/** Reads an M2Track's first value in the sequence, or null if it has none there. */
+function firstTrackValue(view: DataView, base: number, track: number, sequence: number, read: (at: number) => number): number | null {
 	const values = arr(view, base, track + 12);
 	if (values.count === 0) return null;
-	const first = arr(view, base, values.offset);
+	const first = arr(view, base, values.offset + keyList(view, base, track, sequence, values.count) * 8);
 	if (first.count === 0) return null;
 	return read(base + first.offset);
 }
@@ -307,11 +337,13 @@ export function parseM2(bytes: Uint8Array): M2File {
 	}));
 	const combos = Array.from({ length: textureCombos.count }, (_, i) => view.getUint16(b + textureCombos.offset + i * 2, true));
 
+	const stand = standSequence(view, b);
+
 	const coords = Array.from({ length: coordCombos.count }, (_, i) => view.getUint16(b + coordCombos.offset + i * 2, true));
 
 	// Texture weights: M2Track<fixed16> (20 bytes each), looked up through the weight combos.
 	const weightValues = Array.from({ length: weights.count }, (_, i) =>
-		firstTrackValue(view, b, weights.offset + i * 20, (at) => view.getInt16(at, true) / 32767) ?? 1);
+		firstTrackValue(view, b, weights.offset + i * 20, stand, (at) => view.getInt16(at, true) / 32767) ?? 1);
 	const transparency = Array.from({ length: weightCombos.count }, (_, i) => weightValues[view.getUint16(b + weightCombos.offset + i * 2, true)] ?? 1);
 	// Texture transforms (60 bytes: translation, rotation, scale tracks), looked up through the combos.
 	// Only steady scrolling is kept: the translation's change from first to last key, per second.
@@ -323,8 +355,9 @@ export function parseM2(bytes: Uint8Array): M2File {
 		const times = arr(view, b, track - b + 4);
 		const values = arr(view, b, track - b + 12);
 		if (!times.count || !values.count) return null;
-		const t = arr(view, b, times.offset);
-		const v = arr(view, b, values.offset);
+		const list = keyList(view, b, track - b, stand, Math.min(times.count, values.count)) * 8;
+		const t = arr(view, b, times.offset + list);
+		const v = arr(view, b, values.offset + list);
 		const n = Math.min(t.count, v.count);
 		if (n < 2) return null;
 		const t0 = view.getUint32(b + t.offset, true), t1 = view.getUint32(b + t.offset + (n - 1) * 4, true);
@@ -350,9 +383,9 @@ export function parseM2(bytes: Uint8Array): M2File {
 
 	// Colours: M2Color = color track (vec3) + alpha track (fixed16), 40 bytes.
 	const colorAlpha = Array.from({ length: colors.count }, (_, i) =>
-		firstTrackValue(view, b, colors.offset + i * 40 + 20, (at) => view.getInt16(at, true) / 32767) ?? 1);
+		firstTrackValue(view, b, colors.offset + i * 40 + 20, stand, (at) => view.getInt16(at, true) / 32767) ?? 1);
 	const colorRgb = Array.from({ length: colors.count }, (_, i): [number, number, number] => {
-		const channel = (c: number) => firstTrackValue(view, b, colors.offset + i * 40, (at) => view.getFloat32(at + c * 4, true)) ?? 1;
+		const channel = (c: number) => firstTrackValue(view, b, colors.offset + i * 40, stand, (at) => view.getFloat32(at + c * 4, true)) ?? 1;
 		return [channel(0), channel(1), channel(2)];
 	});
 
