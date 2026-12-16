@@ -159,8 +159,9 @@ export function parseParticleEmitters(bytes: Uint8Array, md20: number, textureFd
 	/** Average of a track's keys (in its Stand or global keys), or fallback when it has none. */
 	const trackAverage = (track: number, size: number, read: (o: number) => number, fallback: number): number => {
 		const globalSeq = view.getInt16(track + 2, true);
-		const index = globalSeq >= 0 ? 0 : stand;
 		const lists = view.getUint32(track + 12, true);
+		// A track with fewer lists than the sequences has one for them all.
+		const index = globalSeq >= 0 || stand >= lists ? 0 : stand;
 		if (index >= lists) return fallback;
 		const list = md20 + view.getUint32(track + 16, true) + index * 8;
 		const n = view.getUint32(list, true);
