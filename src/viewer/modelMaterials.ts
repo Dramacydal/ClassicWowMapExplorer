@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { ModelMaterial } from '../explorer/objects';
 import { liquidTime } from './terrainMaterials';
-import { Blend } from '../formats/m2';
+import { sampleKeys, type Keys, Blend } from '../formats/m2';
 import { setNoShadow } from './shadows';
 import { applyTerrainShadow } from './terrainShadow';
 
@@ -30,6 +30,18 @@ export function setNightGlow(material: THREE.Material, strength: number): void {
 	material.emissive.setRGB(color[0] * k, color[1] * k, color[2] * k, THREE.SRGBColorSpace);
 }
 
+/** Sets a fading or tinting material to its values at a time (seconds). */
+export function animateMaterial(material: THREE.Material, m: ModelMaterial, time: number): void {
+	if (m.fading) {
+		const at = (v: Keys | number) => (typeof v === 'number' ? v : sampleKeys(v, time));
+		material.opacity = at(m.fading.weight) * at(m.fading.alpha);
+		material.visible = material.opacity > 0.004;
+	}
+	if (m.tinting) {
+		(material as THREE.MeshBasicMaterial).color.setRGB(sampleKeys(m.tinting, time, 0), sampleKeys(m.tinting, time, 1), sampleKeys(m.tinting, time, 2), THREE.SRGBColorSpace);
+	}
+}
+
 /**
  * A material for one M2 or WMO batch, following the file's blend mode and flags. baked: the
  * geometry has a 'baked' attribute (WMO interior lighting), see applyBakedLighting. skin: the
@@ -44,7 +56,7 @@ export function createModelMaterial(m: ModelMaterial, texture: THREE.Texture | n
 		side: m.twoSided ? THREE.DoubleSide : THREE.FrontSide,
 		fog: !m.unfogged,
 		opacity: m.opacity,
-		transparent: m.opacity < 1,
+		transparent: m.opacity < 1 || !!m.fading,
 	};
 	const material = m.unlit ? new THREE.MeshBasicMaterial(params) : new THREE.MeshLambertMaterial(params);
 	if (m.tint) material.color.multiply(new THREE.Color().setRGB(...m.tint, THREE.SRGBColorSpace));

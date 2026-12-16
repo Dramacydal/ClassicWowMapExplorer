@@ -195,6 +195,10 @@ export interface M2File {
 	colorAlpha: number[];
 	/** Static colour per colour slot, sRGB 0-1: what the batch's textures are multiplied by. */
 	colorRgb: [number, number, number][];
+	/** Where those three change with time (as transparency, colorAlpha and colorRgb are indexed). */
+	transparencyKeys: (Keys | undefined)[];
+	colorAlphaKeys: (Keys | undefined)[];
+	colorRgbKeys: (Keys | undefined)[];
 	/** Per texture-transform combo: steady UV scroll in texture units per second (scrolling fire, water). */
 	uvScroll: ([number, number] | null)[];
 	skinFdids: number[];
@@ -281,6 +285,54 @@ function firstTrackValue(view: DataView, base: number, track: number, sequence: 
 	return read(base + first.offset);
 }
 
+/** A track's keys over one loop of the sequence a placed model plays, for values that change with time. */
+export interface Keys {
+	/** Seconds into the loop. */
+	times: number[];
+	/** `stride` numbers per time. */
+	values: number[];
+	stride: number;
+	/** The loop's length in seconds. */
+	duration: number;
+	/** The value holds until the next key, rather than sliding to it. */
+	step?: true;
+}
+
+/** A keyed value at a time (seconds), one component. */
+export function sampleKeys(keys: Keys, time: number, component = 0): number {
+	const { times, values, stride, duration } = keys;
+	const t = duration > 0 ? time % duration : 0;
+	const at = (k: number) => values[k * stride + component];
+	if (t <= times[0]) return at(0);
+	for (let k = 0; k < times.length - 1; k++) {
+		if (t >= times[k + 1]) continue;
+		const span = times[k + 1] - times[k];
+		return keys.step || span <= 0 ? at(k) : at(k) + (at(k + 1) - at(k)) * ((t - times[k]) / span);
+	}
+	return at(times.length - 1);
+}
+
+/** The keys of an M2Track in the sequence, or nothing where the value holds still. */
+function trackKeys(view: DataView, base: number, track: number, sequence: number, size: number, stride: number, read: (at: number) => number[]): Keys | undefined {
+	const times = arr(view, base, track + 4), values = arr(view, base, track + 12);
+	const list = keyList(view, base, track, sequence, Math.min(times.count, values.count));
+	if (list >= Math.min(times.count, values.count)) return undefined;
+	const t = arr(view, base, times.offset + list * 8), v = arr(view, base, values.offset + list * 8);
+	const n = Math.min(t.count, v.count);
+	const found: number[] = [];
+	for (let k = 0; k < n; k++) found.push(...read(base + v.offset + k * size));
+	if (!found.some((x, i) => Math.abs(x - found[i % stride]) > 1e-3)) return undefined;
+	// A global sequence has a loop of its own; else it's the sequence's.
+	const global = view.getInt16(base + track + 2, true);
+	const loops = arr(view, base, 0x14), seqs = arr(view, base, 0x1c);
+	const length = global >= 0
+		? (global < loops.count ? view.getUint32(base + loops.offset + global * 4, true) : 0)
+		: (sequence < seqs.count ? view.getUint32(base + seqs.offset + sequence * SEQUENCE_SIZE + 4, true) : 0);
+	const at = Array.from({ length: n }, (_, k) => view.getUint32(base + t.offset + k * 4, true) / 1000);
+	if (!(length > 0)) return undefined;
+	return { times: at, values: found, stride, duration: length / 1000, ...(view.getUint16(base + track, true) === 0 && { step: true as const }) };
+}
+
 /**
  * Parses a chunked (MD21) M2 model: static geometry, textures and materials. Animation is
  * ignored except for the static opacity of each batch.
@@ -345,6 +397,12 @@ export function parseM2(bytes: Uint8Array): M2File {
 	const weightValues = Array.from({ length: weights.count }, (_, i) =>
 		firstTrackValue(view, b, weights.offset + i * 20, stand, (at) => view.getInt16(at, true) / 32767) ?? 1);
 	const transparency = Array.from({ length: weightCombos.count }, (_, i) => weightValues[view.getUint16(b + weightCombos.offset + i * 2, true)] ?? 1);
+	const fixed = (at: number) => [view.getInt16(at, true) / 32767];
+	const weightKeys = Array.from({ length: weights.count }, (_, i) => trackKeys(view, b, weights.offset + i * 20, stand, 2, 1, fixed));
+	const transparencyKeys = Array.from({ length: weightCombos.count }, (_, i) => weightKeys[view.getUint16(b + weightCombos.offset + i * 2, true)]);
+	const colorAlphaKeys = Array.from({ length: colors.count }, (_, i) => trackKeys(view, b, colors.offset + i * 40 + 20, stand, 2, 1, fixed));
+	const colorRgbKeys = Array.from({ length: colors.count }, (_, i) =>
+		trackKeys(view, b, colors.offset + i * 40, stand, 12, 3, (at) => [0, 4, 8].map((c) => view.getFloat32(at + c, true))));
 	// Texture transforms (60 bytes: translation, rotation, scale tracks), looked up through the combos.
 	// Only steady scrolling is kept: the translation's change from first to last key, per second.
 	const transforms = arr(view, b, 0x60);
@@ -402,6 +460,9 @@ export function parseM2(bytes: Uint8Array): M2File {
 		transparency,
 		colorAlpha,
 		colorRgb,
+		transparencyKeys,
+		colorAlphaKeys,
+		colorRgbKeys,
 		uvScroll,
 		skinFdids: skinFdids.slice(0, Math.max(1, skinCount)),
 		animFiles,

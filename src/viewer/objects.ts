@@ -4,7 +4,7 @@ import type { ModelData, ModelMaterial, ObjectKind, Placement, WmoAreas } from '
 import { WMO_GROUP_EXTERIOR, WMO_GROUP_NOT_A_ROOM } from '../formats/wmo';
 import type { SpawnInfo } from '../explorer/spawns';
 import type { AsyncStorageApi } from '../worker/protocol';
-import { createModelMaterial, createSkinnedDepthMaterial, setNightGlow, type SkinUniforms } from './modelMaterials';
+import { animateMaterial, createModelMaterial, createSkinnedDepthMaterial, setNightGlow, type SkinUniforms } from './modelMaterials';
 import { applyWalkable } from './walkable';
 import { UNSEEN_OPACITY, WALL_MATERIAL, WMO_NEAR, bareTriangles, doodadNear, surfaceTree, type IndexRange } from './invisibleWalls';
 import { Blend } from '../formats/m2';
@@ -405,6 +405,7 @@ export class ObjectManager {
 
 	/** Call once per frame: starts model loads, culls by view distance and applies instance changes. */
 	update(now: number, camera: THREE.Vector3): void {
+		for (const [material, m] of this.animated) animateMaterial(material, m, liquidTime.value);
 		const dt = this.lastUpdate ? (now - this.lastUpdate) / 1000 : 0;
 		if (dt > 0) this.cameraSpeed = this.camera.distanceTo(camera) / dt;
 		this.camera.copy(camera);
@@ -985,6 +986,9 @@ export class ObjectManager {
 		for (const material of this.glowing) setNightGlow(material, strength);
 	}
 
+	/** Materials whose opacity or colour change with time, and what says how. */
+	private readonly animated = new Map<THREE.Material, ModelMaterial>();
+
 	private acquireMaterial(building: boolean, m: ModelMaterial, texture: THREE.Texture | null, baked: boolean, skin: SkinUniforms | null, mask: THREE.Texture | null = null, multiply: THREE.Texture | null = null, third: THREE.Texture | null = null, parallax?: (THREE.Texture | null)[]): THREE.Material {
 		const create = () => {
 			const material = createModelMaterial(m, texture, baked, skin, mask, multiply, third, parallax);
@@ -996,6 +1000,12 @@ export class ObjectManager {
 			if (building) applyWalkable(material);
 			return material;
 		};
+		if (m.fading || m.tinting) {
+			// Its own, set each frame.
+			const material = create();
+			this.animated.set(material, m);
+			return material;
+		}
 		if (skin || m.uvScroll || m.collision) return create();
 		// Everything createModelMaterial (and applyWalkable) goes by.
 		const key = `${building ? 1 : 0}:${texture?.id ?? 0}:${baked ? 1 : 0}:${m.blend}:${m.twoSided ? 1 : 0}:${m.unlit ? 1 : 0}:${m.unfogged ? 1 : 0}:${m.opacity}:${m.nightGlow ?? 0}:${m.environment ? 1 : 0}:${mask?.id ?? 0}:${multiply?.id ?? 0}:${m.multiply2x ? 1 : 0}${m.multiplyAlpha ?? ''}${m.multiplyEdgeFade ? 'f' : ''}${m.multiplyEnvironment ? 'e' : ''}${m.multiplyFirstUv ? '1' : ''}${m.secondUv ? '2' : ''}${m.billboard ? 'B' : ''}${m.addWhole ? 'w' : ''}:${m.envMetal ? `E${third?.id ?? 0}` : ''}:${m.shine ? (m.shine.tinted ? 'T' : 'S') : ''}:${m.reflected ? `${m.reflected.entry},${third?.id ?? 0},${m.reflected.weight},${m.reflected.scroll ?? ''}` : ''}${m.layer ? (m.layerOpaque ? 'o' : 'l') : ''}:${m.multiplyScroll ?? ''}:${m.tint ?? ''}:${parallax?.map((t) => t?.id ?? 0) ?? ''}`;
@@ -1013,6 +1023,7 @@ export class ObjectManager {
 		const key = this.sharedKeys.get(material);
 		const shared = key === undefined ? undefined : this.sharedMaterials.get(key);
 		if (!shared) {
+			this.animated.delete(material);
 			this.glowing.delete(material);
 			material.dispose();
 			return;

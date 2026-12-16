@@ -2,7 +2,7 @@ import { BufferAttribute, BufferGeometry } from 'three';
 import { MeshBVH } from 'three-mesh-bvh';
 import type { CascStorage } from '../casc/storage';
 import { chunks } from '../formats/chunks';
-import { addedSecondTexture, Blend, environmentLayer, multipliedSecondTexture, reflectedEntry, M2_MATERIAL_TWO_SIDED, M2_MATERIAL_UNFOGGED, M2_MATERIAL_UNLIT, parseM2, parseSkin, type M2File, type M2Skin, type MultipliedTexture } from '../formats/m2';
+import { addedSecondTexture, Blend, environmentLayer, multipliedSecondTexture, reflectedEntry, M2_MATERIAL_TWO_SIDED, M2_MATERIAL_UNFOGGED, M2_MATERIAL_UNLIT, parseM2, parseSkin, type M2File, type M2Skin, type MultipliedTexture, type Keys } from '../formats/m2';
 import { ANIM, attachmentPoints, billboardBones, externalSequences, m2Skeleton, sequenceAnimation, skelSkeleton, skinVertex, standAnimation, standPose, type AnimationClip, type AttachmentPoint, type BoneAnimation, type Skeleton } from '../formats/m2Pose';
 import { parseParticleEmitters, type ParticleEmitter } from '../formats/m2Particles';
 import {
@@ -92,6 +92,12 @@ export interface ModelMaterial {
 	parallax?: [number, number, number, number, number];
 	/** An added layer that takes its texture's colour whole, whatever its alpha. */
 	addWhole?: true;
+	/**
+	 * A model's layer whose opacity or colour changes with time: the opacity is the product of the two, each held still
+	 * (a number) or keyed. `opacity` and `tint` are their values at the start.
+	 */
+	fading?: { weight: Keys | number; alpha: Keys | number };
+	tinting?: Keys;
 	/** Never drawn: a building's collision-only triangles, there to be walked on and bumped into. */
 	collision?: true;
 	/** Buildings: the TerrainType it's made of, for what footsteps on it sound like (0 none). */
@@ -462,8 +468,21 @@ function dressM2(prepared: PreparedM2, options: M2Options) {
 	skin.batches.forEach((b, i) => {
 		const material = m2.materials[b.materialIndex] ?? { flags: 0, blend: 0 };
 		const texture = m2.textures[m2.textureCombos[b.textureComboIndex] ?? -1];
-		const opacity = (m2.transparency[b.transparencyIndex] ?? 1) * (b.colorIndex >= 0 ? m2.colorAlpha[b.colorIndex] ?? 1 : 1);
-		if (opacity <= 0.01 || b.indexCount === 0) return;
+		// The layer's weight (the batch's own, or a further one's) by the colour slot's alpha, at the start and as keyed.
+		const colorAlpha = b.colorIndex >= 0 ? m2.colorAlpha[b.colorIndex] ?? 1 : 1;
+		const alphaKeys = b.colorIndex >= 0 ? m2.colorAlphaKeys[b.colorIndex] : undefined;
+		const weigh = (slot: number) => {
+			const weight = m2.transparency[slot] ?? 1, keys = m2.transparencyKeys[slot];
+			return {
+				opacity: weight * colorAlpha,
+				most: (keys ? Math.max(...keys.values) : weight) * (alphaKeys ? Math.max(...alphaKeys.values) : colorAlpha),
+				fading: keys || alphaKeys ? { weight: keys ?? weight, alpha: alphaKeys ?? colorAlpha } : undefined,
+			};
+		};
+		const own = weigh(b.transparencyIndex);
+		const opacity = own.opacity;
+		if (own.most <= 0.01 || b.indexCount === 0) return;
+		const tinting = b.colorIndex >= 0 ? m2.colorRgbKeys[b.colorIndex] : undefined;
 		const rgb = b.colorIndex >= 0 ? m2.colorRgb[b.colorIndex] : undefined;
 		const tint = rgb?.some((c) => c < 0.999) ? rgb : undefined;
 		// Group 0 holds the body (0) and hairstyles (1+); the others default to variant 1, except
@@ -510,6 +529,8 @@ function dressM2(prepared: PreparedM2, options: M2Options) {
 				unfogged: !!(material.flags & M2_MATERIAL_UNFOGGED),
 				opacity,
 				tint,
+				fading: own.fading,
+				tinting,
 				uvScroll: m2.uvScroll[b.uvAnimationIndex] ?? undefined,
 				environment: environmentLayer(b, m2.coordCombos) || multiplied?.firstReflected || undefined,
 				reflected,
@@ -526,6 +547,7 @@ function dressM2(prepared: PreparedM2, options: M2Options) {
 		// A second texture added to the first, in a batch of the clients that layer two in one (the glow of a mushroom's
 		// cap, the shine of a banner): drawn as the 3.x clients have it, a batch of its own over the first, unlit, added.
 		const glow = second;
+		const weighted = weigh(b.transparencyIndex + 1);
 		const added = addedSecondTexture(b.shaderId, b.textureCount);
 		if (added && glow && glow.type === 0) {
 			batches.push({
@@ -540,7 +562,9 @@ function dressM2(prepared: PreparedM2, options: M2Options) {
 					// Shading by a fog-coloured multiplier would lighten the model with distance.
 					unfogged: added.blend !== Blend.Add || !!(material.flags & M2_MATERIAL_UNFOGGED),
 					// The Wgt shaders scale the glow by the second transparency weight.
-					opacity: added.weighted ? (m2.transparency[b.transparencyIndex + 1] ?? 1) * (b.colorIndex >= 0 ? m2.colorAlpha[b.colorIndex] ?? 1 : 1) : opacity,
+					opacity: added.weighted ? weighted.opacity : opacity,
+					fading: added.weighted ? weighted.fading : own.fading,
+					tinting,
 					// A reflection's coordinates take no scroll (the client gives them no texture transform); what scrolls
 					// there is the mask, which is the first texture.
 					uvScroll: m2.uvScroll[b.uvAnimationIndex + (added.environment ? 0 : 1)] ?? undefined,
