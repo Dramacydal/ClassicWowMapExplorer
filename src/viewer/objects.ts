@@ -68,6 +68,13 @@ function viewDistance(radius: number, scale: number): number {
 	return THREE.MathUtils.clamp(radius * 80, 150, 1600) * scale;
 }
 
+/** How far into the loop (seconds) a placed copy of an animated model starts, so copies don't move in step. */
+function phaseOf(key: string, duration: number): number {
+	let h = 2166136261;
+	for (let c = 0; c < key.length; c++) h = Math.imul(h ^ key.charCodeAt(c), 16777619);
+	return ((h >>> 0) / 4294967296) * duration;
+}
+
 /** One model's geometry, drawn with a single InstancedMesh for every placed copy. */
 class ModelEntry {
 	state: 'queued' | 'loading' | 'ready' | 'failed' = 'queued';
@@ -522,7 +529,8 @@ export class ObjectManager {
 				if (!m) continue;
 				const e = m.elements;
 				if ((e[12] - this.camera.x) ** 2 + (e[13] - this.camera.y) ** 2 + (e[14] - this.camera.z) ** 2 > range ** 2) continue;
-				out.push({ key: `${id}|${key}`, matrix: m, emitters: entry.emitters });
+				// An animated copy's emitters ride its bones at its own point of the loop.
+				out.push({ key: `${id}|${key}`, matrix: m, emitters: entry.emitters, phase: entry.animation && phaseOf(key, entry.animation.duration) });
 			}
 		}
 		out.push(...this.extraEmitters);
@@ -932,9 +940,7 @@ export class ObjectManager {
 			geometry.setAttribute('instanceAnim', anim);
 		}
 		keys.forEach((key, i) => {
-			let h = 2166136261;
-			for (let c = 0; c < key.length; c++) h = Math.imul(h ^ key.charCodeAt(c), 16777619);
-			attribute!.setX(i, ((h >>> 0) / 4294967296) * duration);
+			attribute!.setX(i, phaseOf(key, duration));
 			// Standing or walking (see moveCreatures).
 			anim!.setX(i, this.objects.get(key)?.mover?.walking ? 1 : 0);
 		});

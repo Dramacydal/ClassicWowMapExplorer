@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { liquidTime } from './terrainMaterials';
 import { Blend } from '../formats/m2';
 import { EMITTER_SPHERE, type LifeKeys, type ParticleEmitter } from '../formats/m2Particles';
 
@@ -26,6 +27,8 @@ export interface EmitterSource {
 	emitters: LoadedEmitter[];
 	/** The emitters' world frames this frame, for a model that moves its emitters about (instead of matrix with their own). */
 	frames?: THREE.Matrix4[];
+	/** For a copy animated on the GPU: its seconds into the loop, as the model's skinning has it (by liquidTime). */
+	phase?: number;
 }
 
 interface Particle {
@@ -60,6 +63,8 @@ interface EmitterState {
 	motion: (THREE.Matrix4[] | null)[];
 	/** Where in the loop this copy is, 0-1, so neighbours don't turn in step. */
 	phase: number;
+	/** The model's own point of the loop (EmitterSource.phase), where it has one. */
+	inStep?: number;
 	scales: number[];
 	carry: number[];
 	/** How each emitter moved this frame, when its particles move with it. */
@@ -198,6 +203,11 @@ function lifeValue(keys: LifeKeys, t: number, stride: number, component: number,
 const SPHERE_UPWARDS = 0x100;
 /** Emitter flag: a tail is no longer than the particle's age (ClampTailToAge). */
 const CLAMP_TAIL_TO_AGE = 0x400;
+
+/** A frame's elements part-way (0-1) to the next. */
+function between(a: THREE.Matrix4, b: THREE.Matrix4, part: number): number[] {
+	return a.elements.map((x, i) => x + (b.elements[i] - x) * part);
+}
 
 /** What a twinkling particle's size is multiplied by now: nothing (0) in the steps it isn't shown. */
 function twinkleScale(def: ParticleEmitter, p: { age: number; seed: number }): number {
@@ -344,6 +354,7 @@ export class ParticleSystem {
 			frames,
 			motion: source.emitters.map((e) => (source.frames ? null : e.def.motion?.frames.map(place) ?? null)),
 			phase: Math.random(),
+			inStep: source.phase,
 			scales: frames.map((m) => new THREE.Vector3().setFromMatrixColumn(m, 0).length()),
 			// Start part-way, so emitters that come into range together don't pulse together.
 			carry: source.emitters.map(() => Math.random()),
@@ -394,7 +405,9 @@ export class ParticleSystem {
 		state.carry[i] += def.rate * dt;
 		const motion = state.motion[i];
 		const loop = def.motion?.duration ?? 1;
-		const m = (motion ? motion[Math.floor((((this.time / loop + state.phase) % 1) * motion.length)) % motion.length] : state.frames[i]).elements;
+		// Where the model itself is in its loop, else anywhere in it; between frames, as the skinning is.
+		const at = motion ? ((state.inStep === undefined ? this.time / loop + state.phase : (liquidTime.value + state.inStep) / loop) % 1) * motion.length : 0;
+		const m = motion ? between(motion[Math.floor(at) % motion.length], motion[(Math.floor(at) + 1) % motion.length], at % 1) : state.frames[i].elements;
 		const scale = state.scales[i];
 		const cells = def.rows * def.cols;
 		while (state.carry[i] >= 1) {
