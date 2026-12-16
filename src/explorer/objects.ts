@@ -597,9 +597,7 @@ export async function loadM2(storage: CascStorage, fdid: number, options: M2Opti
 	const boneIndex = animated ? new Uint16Array(vertexCount * 4) : null;
 	const boneWeight = animated ? new Uint8Array(vertexCount * 4) : null;
 	const batches: ModelBatch[] = [];
-	// The body's alone: gear's aren't turned.
-	const billboard = prepared.billboard ? new Float32Array(vertexCount * 4) : undefined;
-	billboard?.set(prepared.billboard!);
+	const billboard = parts.some((p) => p.prepared.billboard) ? new Float32Array(vertexCount * 4) : undefined;
 	let vbase = 0;
 	let ibase = 0;
 	parts.forEach((p, n) => {
@@ -622,6 +620,19 @@ export async function loadM2(storage: CascStorage, fdid: number, options: M2Opti
 				normals[o] = a; normals[o + 1] = b; normals[o + 2] = c;
 			}
 		}
+		if (billboard && src.billboard) {
+			billboard.set(src.billboard, vbase * 4);
+			// Gear's pivots go where its vertices do, and the shape about them keeps its own turn: the shader lays it
+			// along the camera's axes from the model's, whatever the attachment's frame.
+			if (m) for (let i = 0; i < count; i++) {
+				if (!src.billboard[i * 4 + 3]) continue;
+				const [x, y, z] = src.billboard.subarray(i * 4, i * 4 + 3);
+				const pivot = [m[0] * x + m[4] * y + m[8] * z + m[12], m[1] * x + m[5] * y + m[9] * z + m[13], m[2] * x + m[6] * y + m[10] * z + m[14]];
+				const scale = Math.hypot(m[0], m[1], m[2]);
+				billboard.set(pivot, (vbase + i) * 4);
+				for (let k = 0; k < 3; k++) positions[(vbase + i) * 3 + k] = pivot[k] + scale * (src.positions[i * 3 + k] - src.billboard[i * 4 + k]);
+			}
+		}
 		uvs.set(src.uvs, vbase * 2);
 		uvs2.set(src.uvs2, vbase * 2);
 		if (boneIndex && boneWeight) {
@@ -640,7 +651,7 @@ export async function loadM2(storage: CascStorage, fdid: number, options: M2Opti
 		// Gear draws after the body's own batches.
 		for (const batch of p.batches) {
 			// A batch of billboard vertices needs a material that turns them.
-			const turned = n === 0 && billboard && src.indices.subarray(batch.start, batch.start + batch.count).some((i) => src.billboard![i * 4 + 3] > 0);
+			const turned = src.billboard && src.indices.subarray(batch.start, batch.start + batch.count).some((i) => src.billboard![i * 4 + 3] > 0);
 			const material = turned ? { ...batch.material, billboard: true as const } : batch.material;
 			batches.push({ ...batch, material, start: batch.start + ibase, order: batch.order + n * 1_000_000 });
 		}

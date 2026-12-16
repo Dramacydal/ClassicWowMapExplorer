@@ -52,6 +52,7 @@ export class Portraits {
 		geometry.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
 		geometry.setAttribute('normal', new THREE.BufferAttribute(data.normals, 3));
 		geometry.setAttribute('uv', new THREE.BufferAttribute(data.uvs, 2));
+		if (data.billboard) geometry.setAttribute('billboard', new THREE.BufferAttribute(data.billboard, 4));
 		geometry.setIndex(new THREE.BufferAttribute(data.indices, 1));
 		const a = data.animation;
 		let boneTexture: THREE.DataTexture | null = null;
