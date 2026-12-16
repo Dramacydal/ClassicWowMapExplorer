@@ -679,6 +679,14 @@ export async function loadM2(storage: CascStorage, fdid: number, options: M2Opti
 	};
 }
 /** file: the root file's bytes, when the caller has already read them. deferBvh: see M2Options. */
+/**
+ * A building material's blend mode is the client's own (EGxBlend: 3 Add, 4 Mod, 5 Mod2x), where a model's numbers
+ * (Blend) have NoAlphaAdd at 3 and so run one behind from there.
+ */
+export function wmoBlend(mode: number): number {
+	return [Blend.Opaque, Blend.AlphaKey, Blend.Alpha, Blend.Add, Blend.Mod, Blend.Mod2x][mode] ?? mode;
+}
+
 export async function loadWmo(storage: CascStorage, fdid: number, kindOf: (type: number) => LiquidKind, file?: Uint8Array, deferBvh = false): Promise<ModelData> {
 	const root = parseWmoRoot(file ?? await storage.readFile(fdid));
 	const groups = visibleWmoGroups(await Promise.all(root.groupFdids.map(async (g) => {
@@ -824,7 +832,7 @@ export async function loadWmo(storage: CascStorage, fdid: number, kindOf: (type:
 				shine: m && !root.namedTextures && m.texture && m.texture2 && (m.shader === WMO_SHADER_ENV || m.shader === WMO_SHADER_ENV_METAL)
 					? { texture: m.texture2, tinted: m.shader === WMO_SHADER_ENV_METAL ? true : undefined }
 					: undefined,
-				blend: m?.blend ?? 0,
+				blend: wmoBlend(m?.blend ?? 0),
 				twoSided: !!(m && m.flags & WMO_MATERIAL_TWO_SIDED),
 				unlit: !!(m && m.flags & WMO_MATERIAL_UNLIT),
 				unfogged: !!(m && m.flags & WMO_MATERIAL_UNFOGGED),
