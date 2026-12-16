@@ -19,6 +19,12 @@ export const WMO_SHADER_TWO_LAYER_ENV_METAL = 7;
 export const WMO_SHADER_TWO_LAYER_TERRAIN = 8;
 /** Repeats of that texture per yard, mirrored (MapObjDiffuse_Comp_Terrain). */
 export const WMO_TERRAIN_LAYER_SCALE = -0.24;
+/**
+ * MapObjParallax (ice): two layers seen through the surface, shifted by the view, under a reflection, with a mask saying
+ * how deep and where, and the first texture laid over by the vertex colours' alpha. Six textures, on three coordinate sets.
+ */
+export const WMO_SHADER_PARALLAX = 22;
+
 /** Group flag: it has the second vertex colours (MOCV), whose alpha alone counts. */
 const WMO_GROUP_HAS_SECOND_COLORS = 0x1000000;
 
@@ -61,6 +67,8 @@ export interface WmoMaterial {
 	texture2: number;
 	/** The third texture, likewise. */
 	texture3: number;
+	/** For MapObjParallax alone: the fourth to sixth textures (colour 2, flags 2 and the first runtime word). */
+	moreTextures?: [number, number, number];
 	/** 0xRRGGBB it glows with at night (a material with the SIDN flag), 0 for none. */
 	sidn: number;
 	/** TerrainType it's made of, for footsteps (0 none). */
@@ -111,6 +119,8 @@ export interface WmoGroup {
 	uvs: Float32Array;
 	/** The second MOTV set, empty if there is none. */
 	uvs2: Float32Array;
+	/** The third MOTV set, likewise. */
+	uvs3: Float32Array;
 	/** RGBA 0-255 (first MOCV set), or null. */
 	colors: Uint8Array | null;
 	/** The alpha of each vertex in the second MOCV set (how strongly a glowing material glows there), or null if the group has no second set. */
@@ -156,7 +166,7 @@ export function parseWmoRoot(bytes: Uint8Array): WmoRoot {
 	if (momt) {
 		for (let i = 0; i < momt.size / 64; i++) {
 			const o = momt.offset + i * 64;
-			materials.push({ flags: view.getUint32(o, true), shader: view.getUint32(o + 4, true), blend: view.getUint32(o + 8, true), texture: view.getUint32(o + 12, true), texture2: view.getUint32(o + 24, true), texture3: view.getUint32(o + 36, true), sidn: view.getUint32(o, true) & WMO_MATERIAL_SIDN ? view.getUint32(o + 16, true) & 0xffffff : 0, ground: view.getUint32(o + 32, true) });
+			materials.push({ flags: view.getUint32(o, true), shader: view.getUint32(o + 4, true), blend: view.getUint32(o + 8, true), texture: view.getUint32(o + 12, true), texture2: view.getUint32(o + 24, true), texture3: view.getUint32(o + 36, true), ...(view.getUint32(o + 4, true) === WMO_SHADER_PARALLAX && { moreTextures: [view.getUint32(o + 40, true), view.getUint32(o + 44, true), view.getUint32(o + 48, true)] as [number, number, number] }), sidn: view.getUint32(o, true) & WMO_MATERIAL_SIDN ? view.getUint32(o + 16, true) & 0xffffff : 0, ground: view.getUint32(o + 32, true) });
 		}
 	}
 
@@ -254,6 +264,7 @@ export function parseWmoGroup(bytes: Uint8Array): WmoGroup {
 		normals: new Float32Array(0),
 		uvs: new Float32Array(0),
 		uvs2: new Float32Array(0),
+		uvs3: new Float32Array(0),
 		colors: null,
 		colors2Alpha: null,
 		indices: new Uint16Array(0),
@@ -278,6 +289,7 @@ export function parseWmoGroup(bytes: Uint8Array): WmoGroup {
 			case 'MOTV':
 				if (group.uvs.length === 0) group.uvs = floats(c);
 				else if (group.uvs2.length === 0) group.uvs2 = floats(c);
+				else if (group.uvs3.length === 0) group.uvs3 = floats(c);
 				break;
 			case 'MOCV':
 				if (group.colors && !group.colors2Alpha) {

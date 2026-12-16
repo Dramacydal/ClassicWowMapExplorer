@@ -35,7 +35,7 @@ export function setNightGlow(material: THREE.Material, strength: number): void {
  * geometry has a 'baked' attribute (WMO interior lighting), see applyBakedLighting. skin: the
  * model is animated on the GPU (see applyModelAnimation).
  */
-export function createModelMaterial(m: ModelMaterial, texture: THREE.Texture | null, baked: boolean, skin: SkinUniforms | null = null, mask: THREE.Texture | null = null, multiply: THREE.Texture | null = null, third: THREE.Texture | null = null): THREE.Material {
+export function createModelMaterial(m: ModelMaterial, texture: THREE.Texture | null, baked: boolean, skin: SkinUniforms | null = null, mask: THREE.Texture | null = null, multiply: THREE.Texture | null = null, third: THREE.Texture | null = null, parallax?: (THREE.Texture | null)[]): THREE.Material {
 	// Collision-only triangles are never drawn, but still ray-cast (ray casts don't look at visible).
 	if (m.collision) return new THREE.MeshBasicMaterial({ visible: false });
 	const params: THREE.MeshLambertMaterialParameters = {
@@ -91,7 +91,8 @@ export function createModelMaterial(m: ModelMaterial, texture: THREE.Texture | n
 			break;
 	}
 	if (m.secondUv) applySecondCoordinates(material);
-	if (multiply && third && m.envMetal) applyEnvMetal(material, multiply, third);
+	if (parallax?.every(Boolean)) applyParallax(material, parallax as THREE.Texture[]);
+	else if (multiply && third && m.envMetal) applyEnvMetal(material, multiply, third);
 	else if (multiply && m.shine) applyShine(material, multiply, !!m.shine.tinted);
 	else if (multiply && m.reflected) applyReflectedLayers(material, multiply, third, m.reflected);
 	else if (multiply) (m.layer ? applyBlendLayer : applySecondLayer)(material, multiply, m);
@@ -294,6 +295,62 @@ function applyEnvMetal(material: THREE.MeshLambertMaterial | THREE.MeshBasicMate
 	};
 	material.customProgramCacheKey = () => `${previousKey()}-envmetal`;
 }
+
+/**
+ * MapObjParallax, as the client's uber shader (its case 22) has it: the layers lie a quarter and a half of a texture's
+ * width under the surface, times the mask's red, so they are read further along the view. Where the mask's green is, the
+ * base covers them; the first texture covers all by the vertices' alpha ('layerWeight'). Added on top, unlit: the
+ * reflection by the base's alpha, the second layer by its own, and the base by the mask's blue. Mixed in gamma space.
+ */
+function applyParallax(material: THREE.MeshLambertMaterial | THREE.MeshBasicMaterial, [reflection, base, shallow, deep, mask]: THREE.Texture[]): void {
+	const previous = material.onBeforeCompile;
+	const previousKey = material.customProgramCacheKey.bind(material);
+	material.onBeforeCompile = (shader, renderer) => {
+		previous.call(material, shader, renderer);
+		Object.assign(shader.uniforms, { uReflection: { value: reflection }, uBase: { value: base }, uShallow: { value: shallow }, uDeep: { value: deep }, uMask: { value: mask } });
+		shader.vertexShader = shader.vertexShader
+			.replace('#include <common>', '#include <common>\nattribute vec2 uvSecond;\nattribute vec2 uvThird;\nattribute float layerWeight;\nvarying vec2 vUvSecond;\nvarying vec2 vUvThird;\nvarying float vLayerWeight;\nvarying vec3 vSurface;\nvarying vec3 vSurfaceNormal;')
+			.replace('#include <uv_vertex>', '#include <uv_vertex>\n\tvUvSecond = uvSecond;\n\tvUvThird = uvThird;\n\tvLayerWeight = layerWeight;')
+			.replace('#include <project_vertex>', `#include <project_vertex>\n\t{\n${VIEW_NORMAL}\t\tvSurface = mvPosition.xyz;\n\t\tvSurfaceNormal = viewNormal;\n\t}`);
+		shader.fragmentShader = shader.fragmentShader
+			.replace('#include <common>', '#include <common>\nvarying vec2 vUvSecond;\nvarying vec2 vUvThird;\nvarying float vLayerWeight;\nvarying vec3 vSurface;\nvarying vec3 vSurfaceNormal;\nuniform sampler2D uReflection;\nuniform sampler2D uBase;\nuniform sampler2D uShallow;\nuniform sampler2D uDeep;\nuniform sampler2D uMask;')
+			.replace('#include <map_fragment>', PARALLAX_LAYERS)
+			.replace('#include <opaque_fragment>', `{
+		vec3 sum = sRGBTransferOETF(vec4(outgoingLight, 1.0)).rgb + parallaxAdded;
+		outgoingLight = mix(sum / 12.92, pow((sum + 0.055) / 1.055, vec3(2.4)), step(0.04045, sum));
+	}
+	#include <opaque_fragment>`);
+	};
+	material.customProgramCacheKey = () => `${previousKey()}-parallax`;
+}
+
+// The view is taken into the surface's own axes, which the second coordinates' derivatives give, to shift the layers.
+const PARALLAX_LAYERS = /* glsl */ `
+	vec3 parallaxAdded;
+	{
+		vec3 n = normalize(vSurfaceNormal);
+		vec3 view = normalize(vSurface);
+		vec3 acrossX = dFdx(vSurface), acrossY = dFdy(vSurface);
+		vec2 uvX = dFdx(vUvSecond), uvY = dFdy(vUvSecond);
+		vec3 sideX = cross(acrossY, n), sideY = cross(n, acrossX);
+		vec3 tangent = sideX * uvX.x + sideY * uvY.x;
+		vec3 bitangent = sideX * uvX.y + sideY * uvY.y;
+		float frame = inversesqrt(max(max(dot(tangent, tangent), dot(bitangent, bitangent)), 1e-20));
+		vec2 slope = vec2(dot(tangent, view), dot(bitangent, view)) * frame / min(dot(n, view), -0.05);
+		vec4 mask = sRGBTransferOETF(texture2D(uMask, vUvSecond));
+		vec4 shallow = sRGBTransferOETF(texture2D(uShallow, vUvSecond - slope * mask.r * 0.25));
+		vec4 deep = sRGBTransferOETF(texture2D(uDeep, vUvThird - slope * mask.r * 0.5));
+		vec4 base = sRGBTransferOETF(texture2D(uBase, vUvSecond));
+		vec4 top = sRGBTransferOETF(texture2D(map, vMapUv));
+		vec3 colour = mix(shallow.rgb * shallow.a + deep.rgb, base.rgb, mask.g);
+		vec3 gloss = base.rgb * base.a;
+		colour = mix(colour, top.rgb, vLayerWeight);
+		gloss = mix(gloss, top.rgb * top.a, vLayerWeight);
+		vec3 reflected = sRGBTransferOETF(texture2D(uReflection, reflect(view, n).xy)).rgb;
+		parallaxAdded = reflected * gloss + (deep.rgb * deep.a * (1.0 - mask.g) + base.rgb * mask.b) * (1.0 - vLayerWeight);
+		diffuseColor.rgb *= mix(colour / 12.92, pow((colour + 0.055) / 1.055, vec3(2.4)), step(0.04045, colour));
+	}
+`;
 
 /**
  * Lays a building's second texture over the first on the second texture coordinates, where the vertices' weight of the

@@ -6,7 +6,7 @@ import { addedSecondTexture, Blend, environmentLayer, multipliedSecondTexture, r
 import { ANIM, attachmentPoints, billboardBones, externalSequences, m2Skeleton, sequenceAnimation, skelSkeleton, skinVertex, standAnimation, standPose, type AnimationClip, type AttachmentPoint, type BoneAnimation, type Skeleton } from '../formats/m2Pose';
 import { parseParticleEmitters, type ParticleEmitter } from '../formats/m2Particles';
 import {
-	parseWmoGroup, parseWmoRoot, WMO_GROUP_INTERIOR, WMO_LIQUID_CELL, type WmoGroup, visibleWmoGroups, WMO_MATERIAL_TWO_SIDED, WMO_MATERIAL_UNFOGGED, WMO_MATERIAL_UNLIT, WMO_SHADER_DIFFUSE_EMISSIVE, wmoGlowStrength, WMO_SHADER_TWO_LAYER_DIFFUSE, WMO_SHADER_TWO_LAYER_DIFFUSE_OPAQUE, wmoLayerAlpha, WMO_SHADER_ENV, WMO_SHADER_ENV_METAL, WMO_SHADER_TWO_LAYER_ENV_METAL, WMO_SHADER_TWO_LAYER_TERRAIN, WMO_TERRAIN_LAYER_SCALE,
+	parseWmoGroup, parseWmoRoot, WMO_GROUP_INTERIOR, WMO_LIQUID_CELL, type WmoGroup, visibleWmoGroups, WMO_MATERIAL_TWO_SIDED, WMO_MATERIAL_UNFOGGED, WMO_MATERIAL_UNLIT, WMO_SHADER_DIFFUSE_EMISSIVE, wmoGlowStrength, WMO_SHADER_TWO_LAYER_DIFFUSE, WMO_SHADER_TWO_LAYER_DIFFUSE_OPAQUE, wmoLayerAlpha, WMO_SHADER_ENV, WMO_SHADER_ENV_METAL, WMO_SHADER_TWO_LAYER_ENV_METAL, WMO_SHADER_TWO_LAYER_TERRAIN, WMO_SHADER_PARALLAX, WMO_TERRAIN_LAYER_SCALE,
 } from '../formats/wmo';
 import type { LiquidKind } from '../formats/mh2o';
 import { TILE_SIZE } from '../formats/adt';
@@ -85,6 +85,11 @@ export interface ModelMaterial {
 	nightGlow?: number;
 	/** Some of its vertices are billboards, turned to the camera (ModelData.billboard). */
 	billboard?: true;
+	/**
+	 * Buildings (MapObjParallax): the textures besides the first, as file IDs: a reflection, the base, the two layers
+	 * under the surface and the mask. Their coordinates are ModelData.uvs2 and uvs3.
+	 */
+	parallax?: [number, number, number, number, number];
 	/** Never drawn: a building's collision-only triangles, there to be walked on and bumped into. */
 	collision?: true;
 	/** Buildings: the TerrainType it's made of, for what footsteps on it sound like (0 none). */
@@ -107,6 +112,8 @@ export interface ModelData {
 	/** Models with a batch that has a material's `multiply` or `layer`: the second texture coordinates. */
 	uvs2?: Float32Array;
 	/** WMOs with a `layer` material: per vertex, how much of the first texture shows (1 all, 0 none). */
+	/** The third coordinates, for a parallax material. */
+	uvs3?: Float32Array;
 	layerWeights?: Float32Array;
 	/** WMOs: per-vertex baked interior light (linear RGB) and how much to use it (A), or null. */
 	baked: Float32Array | null;
@@ -686,6 +693,7 @@ export async function loadWmo(storage: CascStorage, fdid: number, kindOf: (type:
 	const uvs = new Float32Array(vertexCount * 2);
 	const uvs2 = new Float32Array(vertexCount * 2);
 	const layerWeights = new Float32Array(vertexCount).fill(1);
+	const uvs3 = new Float32Array(vertexCount * 2);
 	const baked = new Float32Array(vertexCount * 4);
 	// Interior light = baked vertex colour (x2) + the WMO's ambient, in gamma space like the client;
 	// converted to linear to match the rest of the lighting.
@@ -725,6 +733,7 @@ export async function loadWmo(storage: CascStorage, fdid: number, kindOf: (type:
 		if (g.normals.length === count * 3) normals.set(g.normals, base * 3);
 		if (g.uvs.length === count * 2) uvs.set(g.uvs, base * 2);
 		if (g.uvs2.length === count * 2) uvs2.set(g.uvs2, base * 2);
+		if (g.uvs3.length === count * 2) uvs3.set(g.uvs3, base * 2);
 		const weights = wmoLayerAlpha(g);
 		if (weights) for (let i = 0; i < count; i++) layerWeights[base + i] = weights[i] / 255;
 		// Alpha picks per vertex between baked interior light (1) and normal outdoor lighting (0).
@@ -794,6 +803,9 @@ export async function loadWmo(storage: CascStorage, fdid: number, kindOf: (type:
 		indexCount += list.length;
 		const opaqueLayer = m?.shader === WMO_SHADER_TWO_LAYER_DIFFUSE_OPAQUE || m?.shader === WMO_SHADER_TWO_LAYER_TERRAIN;
 		const layer = m && !root.namedTextures && (opaqueLayer || m.shader === WMO_SHADER_TWO_LAYER_DIFFUSE) ? m.texture2 || undefined : undefined;
+		const parallax: ModelMaterial['parallax'] = m && !root.namedTextures && m.shader === WMO_SHADER_PARALLAX && m.moreTextures && m.texture && m.texture2 && m.texture3 && m.moreTextures.every(Boolean)
+			? [m.texture2, m.texture3, ...m.moreTextures]
+			: undefined;
 		batches.push({
 			start,
 			count: list.length,
@@ -802,6 +814,7 @@ export async function loadWmo(storage: CascStorage, fdid: number, kindOf: (type:
 				texture: m && !root.namedTextures ? m.texture : 0,
 				layer,
 				layerOpaque: layer && opaqueLayer ? true : undefined,
+				parallax,
 				envMetal: m && !root.namedTextures && m.shader === WMO_SHADER_TWO_LAYER_ENV_METAL && m.texture && m.texture2 && m.texture3
 					? { second: m.texture2, reflection: m.texture3 }
 					: undefined,
@@ -852,7 +865,7 @@ export async function loadWmo(storage: CascStorage, fdid: number, kindOf: (type:
 		})),
 	}));
 	return {
-		fdid, positions, normals, uvs, ...(batches.some((b) => b.material.layer || b.material.envMetal) && { uvs2, layerWeights }), baked, indices: indexArray, bvh: indexArray.length && !deferBvh ? buildBvh(positions, indexArray) : undefined, batches, radius: boundingRadius(positions), height: topOf(positions), doodadSets,
+		fdid, positions, normals, uvs, ...(batches.some((b) => b.material.layer || b.material.envMetal || b.material.parallax) && { uvs2, layerWeights }), ...(batches.some((b) => b.material.parallax) && { uvs3 }), baked, indices: indexArray, bvh: indexArray.length && !deferBvh ? buildBvh(positions, indexArray) : undefined, batches, radius: boundingRadius(positions), height: topOf(positions), doodadSets,
 		liquids: buildWmoLiquids(groups, (root.flags & WMO_LIQUID_TYPE_IDS) !== 0, kindOf),
 		areas: {
 			wmoId: root.wmoId,
