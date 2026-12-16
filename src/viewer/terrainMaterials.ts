@@ -677,6 +677,16 @@ export function setLiquidsFromBelow(below: boolean): void {
 	}
 }
 
+/**
+ * Places a liquid's mesh in the draw order by the side the camera is on. Water writes no depth, so what's across it
+ * from the camera is drawn before it and shows through it, and what's on the camera's side after. Nearly all the
+ * glows and particles are above the water: from above they come after it, from below before it (particles are at 2).
+ * below is for the surfaces that go under the others (the sea's plane).
+ */
+export function orderAsLiquid(mesh: THREE.Object3D, below = 0): void {
+	Object.defineProperty(mesh, 'renderOrder', { get: () => (fromBelow.value ? 4 : -2) - below, set: () => {} });
+}
+
 /** Hides every liquid surface, for the ground distance pass. */
 export function setLiquidsVisible(visible: boolean): void {
 	for (const m of kinds.keys()) m.visible = visible;

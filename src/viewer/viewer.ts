@@ -40,7 +40,7 @@ import { UploadQueue } from './gpuUploads';
 import { PostPass, type FogSettings } from './post';
 import { commonShadowStandIns, installShadowGroups, setShadowLight, shadowStandIns } from './shadows';
 import { TerrainShadowPass } from './terrainShadow';
-import { animateFlipbooks, flipbooks, liquidBelowStandIns, liquidKindOf, liquidMaterials, liquidTime, seaMask, setLiquidLooks, setLiquidsFromBelow } from './terrainMaterials';
+import { orderAsLiquid, animateFlipbooks, flipbooks, liquidBelowStandIns, liquidKindOf, liquidMaterials, liquidTime, seaMask, setLiquidLooks, setLiquidsFromBelow } from './terrainMaterials';
 import { UnderwaterAudio } from './underwater';
 import { BackgroundAudio, type BackgroundSounds } from './ambience';
 import type { LiquidKind } from '../formats/mh2o';
@@ -1253,6 +1253,8 @@ export class Viewer {
 		);
 		ocean.rotation.x = -Math.PI / 2;
 		ocean.position.set(center.x, 0, center.y);
+		// Under the tiles' own water.
+		orderAsLiquid(ocean, 1);
 		this.scene.add(ocean);
 		this.ocean = ocean;
 	}

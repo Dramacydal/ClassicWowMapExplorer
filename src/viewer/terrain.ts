@@ -8,7 +8,7 @@ import type { AsyncStorageApi } from '../worker/protocol';
 import type { ClutterManager } from './clutter';
 import type { ObjectLevel, ObjectManager } from './objects';
 import { TextureCache } from './textureCache';
-import { createAlphaTexture, createFarMaterial, createSplatMaterial, liquidMaterial, releaseLiquidMaterial, seaMask, type FlowBinding } from './terrainMaterials';
+import { createAlphaTexture, createFarMaterial, createSplatMaterial, liquidMaterial, orderAsLiquid, releaseLiquidMaterial, seaMask, type FlowBinding } from './terrainMaterials';
 import { FAR_BATCH_LAYERS, FarBatch, type FarEntry } from './farBatch';
 import { perf } from './perf';
 import { useShadows } from './shadows';
@@ -623,7 +623,7 @@ export class TerrainManager {
 			const material = liquidMaterial(liquid.kind, liquid.type, liquid.kind === 'magma' ? null : flow);
 			if (flow) state.flowMaterials.push(material);
 			const mesh = add(liquidGeometry(liquid.positions, liquid.indices), material);
-			mesh.renderOrder = 1;
+			orderAsLiquid(mesh);
 			mesh.castShadow = false;
 			mesh.userData.liquidType = liquid.type;
 			state.liquids.push(mesh);

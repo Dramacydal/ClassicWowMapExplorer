@@ -12,7 +12,7 @@ import { Mover, type GroundAt } from './movers';
 import { perf } from './perf';
 import { PARTICLE_RANGE, SHOT_PARTICLE_RANGE, ParticleSystem, type EmitterSource, type LoadedEmitter } from './particles';
 import { useShadows, type ShadowRole } from './shadows';
-import { liquidMaterial, liquidTime } from './terrainMaterials';
+import { liquidMaterial, liquidTime, orderAsLiquid } from './terrainMaterials';
 import { FOOTSTEP_RANGE } from './footsteps';
 import { TextureCache } from './textureCache';
 
@@ -771,7 +771,8 @@ export class ObjectManager {
 		}
 		for (const liquid of entry.liquids) {
 			// Liquids draw after the building so it shows through the surface.
-			liquid.mesh = this.syncMesh(liquid.mesh, liquid.geometry, liquid.material, matrices, 1, 'receive');
+			liquid.mesh = this.syncMesh(liquid.mesh, liquid.geometry, liquid.material, matrices, 0, 'receive');
+			orderAsLiquid(liquid.mesh);
 			liquid.mesh.userData.liquidType = liquid.type;
 		}
 	}
