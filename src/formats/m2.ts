@@ -201,6 +201,8 @@ export interface M2File {
 	colorRgbKeys: (Keys | undefined)[];
 	/** Per texture-transform combo: steady UV scroll in texture units per second (scrolling fire, water). */
 	uvScroll: ([number, number] | null)[];
+	/** Where a combo's transform is more than a steady scroll (uvScroll is then null). */
+	uvMotion: (UvMotion | undefined)[];
 	skinFdids: number[];
 	/** Sequences kept in .anim files of their own (AFID): AnimationData ID, variation, file. */
 	animFiles: { id: number; sub: number; fdid: number }[];
@@ -312,8 +314,29 @@ export function sampleKeys(keys: Keys, time: number, component = 0): number {
 	return at(times.length - 1);
 }
 
-/** The keys of an M2Track in the sequence, or nothing where the value holds still. */
-function trackKeys(view: DataView, base: number, track: number, sequence: number, size: number, stride: number, read: (at: number) => number[]): Keys | undefined {
+/** How a layer's texture is moved, turned (a quaternion about z) and stretched over a loop, each where it has it. */
+export interface UvMotion {
+	move?: Keys;
+	turn?: Keys;
+	size?: Keys;
+}
+
+/**
+ * The transform of a layer's coordinates at a time, as the rows [a, b, c, d, e, f] of u' = a u + b v + c and
+ * v' = d u + e v + f: moved, then stretched and then turned about the texture's middle.
+ */
+export function uvTransform(motion: UvMotion, time: number): [number, number, number, number, number, number] {
+	const value = (keys: Keys | undefined, component: number, rest: number) => (keys ? sampleKeys(keys, time, component) : rest);
+	const angle = 2 * Math.atan2(value(motion.turn, 2, 0), value(motion.turn, 3, 1));
+	const cos = Math.cos(angle), sin = Math.sin(angle);
+	const sx = value(motion.size, 0, 1), sy = value(motion.size, 1, 1);
+	// The moved coordinates from the middle, stretched.
+	const x = (value(motion.move, 0, 0) - 0.5) * sx, y = (value(motion.move, 1, 0) - 0.5) * sy;
+	return [cos * sx, -sin * sy, cos * x - sin * y + 0.5, sin * sx, cos * sy, sin * x + cos * y + 0.5];
+}
+
+/** The keys of an M2Track in the sequence, or nothing where the value holds still (at `rest`, when given). */
+function trackKeys(view: DataView, base: number, track: number, sequence: number, size: number, stride: number, read: (at: number) => number[], rest?: number[]): Keys | undefined {
 	const times = arr(view, base, track + 4), values = arr(view, base, track + 12);
 	const list = keyList(view, base, track, sequence, Math.min(times.count, values.count));
 	if (list >= Math.min(times.count, values.count)) return undefined;
@@ -321,7 +344,7 @@ function trackKeys(view: DataView, base: number, track: number, sequence: number
 	const n = Math.min(t.count, v.count);
 	const found: number[] = [];
 	for (let k = 0; k < n; k++) found.push(...read(base + v.offset + k * size));
-	if (!found.some((x, i) => Math.abs(x - found[i % stride]) > 1e-3)) return undefined;
+	if (!found.some((x, i) => Math.abs(x - (rest ?? found)[i % stride]) > 1e-3)) return undefined;
 	// A global sequence has a loop of its own; else it's the sequence's.
 	const global = view.getInt16(base + track + 2, true);
 	const loops = arr(view, base, 0x14), seqs = arr(view, base, 0x1c);
@@ -329,7 +352,7 @@ function trackKeys(view: DataView, base: number, track: number, sequence: number
 		? (global < loops.count ? view.getUint32(base + loops.offset + global * 4, true) : 0)
 		: (sequence < seqs.count ? view.getUint32(base + seqs.offset + sequence * SEQUENCE_SIZE + 4, true) : 0);
 	const at = Array.from({ length: n }, (_, k) => view.getUint32(base + t.offset + k * 4, true) / 1000);
-	if (!(length > 0)) return undefined;
+	if (!(length > 0) && !rest) return undefined;
 	return { times: at, values: found, stride, duration: length / 1000, ...(view.getUint16(base + track, true) === 0 && { step: true as const }) };
 }
 
@@ -425,7 +448,20 @@ export function parseM2(bytes: Uint8Array): M2File {
 		const perSecond = 1000 / (t1 - t0);
 		return [(x(n - 1) - x(0)) * perSecond, (y(n - 1) - y(0)) * perSecond];
 	};
-	const uvScroll = Array.from({ length: transformCombos.count }, (_, i) => scrollOf(view.getUint16(b + transformCombos.offset + i * 2, true)));
+	const floats = (count: number) => (at: number) => Array.from({ length: count }, (_, c) => view.getFloat32(at + c * 4, true));
+	/** A transform a steady scroll can't stand for: it turns, stretches, or moves other than by whole textures at a steady rate. */
+	const motionOf = (i: number): UvMotion | undefined => {
+		if (i >= transforms.count) return undefined;
+		const track = transforms.offset + i * 60;
+		const move = trackKeys(view, b, track, stand, 12, 3, floats(3), [0, 0, 0]);
+		const turn = trackKeys(view, b, track + 20, stand, 16, 4, floats(4), [0, 0, 0, 1]);
+		const size = trackKeys(view, b, track + 40, stand, 12, 3, floats(3), [1, 1, 1]);
+		const steady = !move || (move.times.length === 2 && !move.step && move.times[0] === 0 && Math.abs(move.times[1] - move.duration) < 0.05
+			&& [0, 1].every((c) => Math.abs(move.values[3 + c] - move.values[c] - Math.round(move.values[3 + c] - move.values[c])) < 0.02));
+		return turn || size || !steady ? { move, turn, size } : undefined;
+	};
+	const uvMotion = Array.from({ length: transformCombos.count }, (_, i) => motionOf(view.getUint16(b + transformCombos.offset + i * 2, true)));
+	const uvScroll = Array.from({ length: transformCombos.count }, (_, i) => (uvMotion[i] ? null : scrollOf(view.getUint16(b + transformCombos.offset + i * 2, true))));
 
 	// Collision: triangles (uint16 vertex indices) over vertices of their own, after the collision bounds.
 	const collisionIndices = arr(view, b, 0xd8);
@@ -464,6 +500,7 @@ export function parseM2(bytes: Uint8Array): M2File {
 		colorAlphaKeys,
 		colorRgbKeys,
 		uvScroll,
+		uvMotion,
 		skinFdids: skinFdids.slice(0, Math.max(1, skinCount)),
 		animFiles,
 		skelFdid,

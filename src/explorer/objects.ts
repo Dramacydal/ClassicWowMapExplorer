@@ -2,7 +2,7 @@ import { BufferAttribute, BufferGeometry } from 'three';
 import { MeshBVH } from 'three-mesh-bvh';
 import type { CascStorage } from '../casc/storage';
 import { chunks } from '../formats/chunks';
-import { addedSecondTexture, Blend, environmentLayer, multipliedSecondTexture, reflectedEntry, M2_MATERIAL_TWO_SIDED, M2_MATERIAL_UNFOGGED, M2_MATERIAL_UNLIT, parseM2, parseSkin, type M2File, type M2Skin, type MultipliedTexture, type Keys } from '../formats/m2';
+import { addedSecondTexture, Blend, environmentLayer, multipliedSecondTexture, reflectedEntry, M2_MATERIAL_TWO_SIDED, M2_MATERIAL_UNFOGGED, M2_MATERIAL_UNLIT, parseM2, parseSkin, type M2File, type M2Skin, type MultipliedTexture, type Keys, type UvMotion } from '../formats/m2';
 import { ANIM, attachmentPoints, billboardBones, externalSequences, m2Skeleton, sequenceAnimation, skelSkeleton, skinVertex, standAnimation, standPose, type AnimationClip, type AttachmentPoint, type BoneAnimation, type Skeleton } from '../formats/m2Pose';
 import { parseParticleEmitters, type ParticleEmitter } from '../formats/m2Particles';
 import {
@@ -98,6 +98,8 @@ export interface ModelMaterial {
 	 */
 	fading?: { weight: Keys | number; alpha: Keys | number };
 	tinting?: Keys;
+	/** Layers whose textures move, turn or stretch over time: the first, the second and the third, each where it does. */
+	moving?: (UvMotion | undefined)[];
 	/** Never drawn: a building's collision-only triangles, there to be walked on and bumped into. */
 	collision?: true;
 	/** Buildings: the TerrainType it's made of, for what footsteps on it sound like (0 none). */
@@ -483,6 +485,11 @@ function dressM2(prepared: PreparedM2, options: M2Options) {
 		const opacity = own.opacity;
 		if (own.most <= 0.01 || b.indexCount === 0) return;
 		const tinting = b.colorIndex >= 0 ? m2.colorRgbKeys[b.colorIndex] : undefined;
+		// The motions of the layers from the transform slots given (-1: none for that layer).
+		const moving = (...slots: number[]) => {
+			const found = slots.map((s) => (s < 0 ? undefined : m2.uvMotion[b.uvAnimationIndex + s]));
+			return found.some(Boolean) ? found : undefined;
+		};
 		const rgb = b.colorIndex >= 0 ? m2.colorRgb[b.colorIndex] : undefined;
 		const tint = rgb?.some((c) => c < 0.999) ? rgb : undefined;
 		// Group 0 holds the body (0) and hairstyles (1+); the others default to variant 1, except
@@ -531,6 +538,8 @@ function dressM2(prepared: PreparedM2, options: M2Options) {
 				tint,
 				fading: own.fading,
 				tinting,
+				// As the scrolls below: a reflected layer takes none.
+				moving: moving(environmentLayer(b, m2.coordCombos) || multiplied?.firstReflected ? -1 : 0, multiplied && !multiplied.environment && second?.type === 0 ? 1 : -1, reflected && reflected.entry !== 8 ? 2 : -1),
 				uvScroll: m2.uvScroll[b.uvAnimationIndex] ?? undefined,
 				environment: environmentLayer(b, m2.coordCombos) || multiplied?.firstReflected || undefined,
 				reflected,
@@ -565,6 +574,7 @@ function dressM2(prepared: PreparedM2, options: M2Options) {
 					opacity: added.weighted ? weighted.opacity : opacity,
 					fading: added.weighted ? weighted.fading : own.fading,
 					tinting,
+					moving: moving(added.environment ? 0 : 1),
 					// A reflection's coordinates take no scroll (the client gives them no texture transform); what scrolls
 					// there is the mask, which is the first texture.
 					uvScroll: m2.uvScroll[b.uvAnimationIndex + (added.environment ? 0 : 1)] ?? undefined,

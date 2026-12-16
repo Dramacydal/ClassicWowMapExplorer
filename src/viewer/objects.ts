@@ -1000,7 +1000,7 @@ export class ObjectManager {
 			if (building) applyWalkable(material);
 			return material;
 		};
-		if (m.fading || m.tinting) {
+		if (m.fading || m.tinting || m.moving) {
 			// Its own, set each frame.
 			const material = create();
 			this.animated.set(material, m);

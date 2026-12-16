@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { ModelMaterial } from '../explorer/objects';
 import { liquidTime } from './terrainMaterials';
-import { sampleKeys, type Keys, Blend } from '../formats/m2';
+import { sampleKeys, uvTransform, type Keys, type UvMotion, Blend } from '../formats/m2';
 import { setNoShadow } from './shadows';
 import { applyTerrainShadow } from './terrainShadow';
 
@@ -30,8 +30,36 @@ export function setNightGlow(material: THREE.Material, strength: number): void {
 	material.emissive.setRGB(color[0] * k, color[1] * k, color[2] * k, THREE.SRGBColorSpace);
 }
 
+/** The coordinates of each layer that a motion can act on, and whether the material has them at all. */
+const LAYER_UVS = ['vMapUv', 'vUvSecond', 'vUvThird'];
+
+/**
+ * Moves, turns and stretches a material's layers' coordinates by matrices set each frame (animateMaterial). Last in
+ * the vertex shader (the fog's chunk), after everything that makes those coordinates.
+ */
+function applyUvMotion(material: THREE.MeshLambertMaterial | THREE.MeshBasicMaterial, moving: (UvMotion | undefined)[]): void {
+	const matrices = moving.map(() => new THREE.Matrix3());
+	material.userData.uvMatrices = matrices;
+	const layers = moving.flatMap((motion, i) => (motion ? [i] : []));
+	const previous = material.onBeforeCompile;
+	const previousKey = material.customProgramCacheKey.bind(material);
+	material.onBeforeCompile = (shader, renderer) => {
+		previous.call(material, shader, renderer);
+		for (const i of layers) shader.uniforms[`uUvMove${i}`] = { value: matrices[i] };
+		const declared = layers.map((i) => `uniform mat3 uUvMove${i};`).join('\n');
+		const moved = layers.map((i) => `${i ? '' : '#ifdef USE_MAP\n'}\t${LAYER_UVS[i]} = (uUvMove${i} * vec3(${LAYER_UVS[i]}, 1.0)).xy;${i ? '' : '\n#endif'}`).join('\n');
+		shader.vertexShader = shader.vertexShader
+			.replace('#include <common>', `#include <common>\n${declared}`)
+			.replace('#include <fog_vertex>', `#include <fog_vertex>\n${moved}`);
+	};
+	material.customProgramCacheKey = () => `${previousKey()}-uvmove${layers.join('')}`;
+}
+
 /** Sets a fading or tinting material to its values at a time (seconds). */
 export function animateMaterial(material: THREE.Material, m: ModelMaterial, time: number): void {
+	m.moving?.forEach((motion, i) => {
+		if (motion) (material.userData.uvMatrices as THREE.Matrix3[])[i].set(...uvTransform(motion, time), 0, 0, 1);
+	});
 	if (m.fading) {
 		const at = (v: Keys | number) => (typeof v === 'number' ? v : sampleKeys(v, time));
 		material.opacity = at(m.fading.weight) * at(m.fading.alpha);
@@ -109,6 +137,7 @@ export function createModelMaterial(m: ModelMaterial, texture: THREE.Texture | n
 	else if (multiply && m.shine) applyShine(material, multiply, !!m.shine.tinted);
 	else if (multiply && m.reflected) applyReflectedLayers(material, multiply, third, m.reflected);
 	else if (multiply) (m.layer ? applyBlendLayer : applySecondLayer)(material, multiply, m);
+	if (m.moving) applyUvMotion(material, m.moving);
 	if (m.blend === Blend.BlendAdd) applyPremultipliedFog(material);
 	if (material.transparent || m.unlit) setNoShadow(material);
 	if (material instanceof THREE.MeshLambertMaterial) applyTerrainShadow(material);
