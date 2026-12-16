@@ -24,6 +24,8 @@ export interface AddedTexture {
 	blend: typeof Blend.Add | typeof Blend.Mod | typeof Blend.Mod2x;
 	/** Added whole, not by its alpha. */
 	whole?: true;
+	/** The surface's own alpha also takes the second's: as it is, or weighed by how bright the second is. */
+	alphaSum?: 'plain' | 'byColour';
 }
 
 /** The entries of the game's shader table (https://wowdev.wiki/M2/.skin) that lay the second texture over the first, as a glow, a shine or a shading. */
@@ -40,8 +42,8 @@ const ADDING_ENTRIES: Record<number, AddedTexture> = {
 	1: { weighted: false, environment: true, hiddenByFirst: false, blend: Blend.Add },
 	2: { weighted: false, environment: true, hiddenByFirst: true, blend: Blend.Add },
 	4: { weighted: false, environment: true, hiddenByFirst: false, blend: Blend.Add },
-	7: { weighted: false, environment: true, hiddenByFirst: true, blend: Blend.Add },
-	11: { weighted: false, environment: true, hiddenByFirst: true, blend: Blend.Add, whole: true },
+	7: { weighted: false, environment: true, hiddenByFirst: true, blend: Blend.Add, alphaSum: 'byColour' },
+	11: { weighted: false, environment: true, hiddenByFirst: true, blend: Blend.Add, whole: true, alphaSum: 'plain' },
 	13: { weighted: true, environment: true, hiddenByFirst: false, blend: Blend.Add },
 	// Opaque_Mod2xNA_Alpha and Opaque_ModNA_Alpha: not added but shading the first texture, where it is see-through
 	// (the first texture's alpha says how much of it is metal): by the second doubled, or by the second.

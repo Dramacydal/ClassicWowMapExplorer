@@ -90,6 +90,11 @@ export interface ModelMaterial {
 	 * under the surface and the mask. Their coordinates are ModelData.uvs2 and uvs3.
 	 */
 	parallax?: [number, number, number, number, number];
+	/**
+	 * A model's first layer under a reflection whose alpha the client adds to its own (Mod_Add_Alpha, and weighed by the
+	 * reflection's brightness Mod_AddAlpha_Alpha): the reflected texture, a file ID. Only where the alpha matters.
+	 */
+	alphaSum?: { texture: number; byColour?: true };
 	/** An added layer that takes its texture's colour whole, whatever its alpha. */
 	addWhole?: true;
 	/**
@@ -559,6 +564,8 @@ function dressM2(prepared: PreparedM2, options: M2Options) {
 		const weighted = weigh(b.transparencyIndex + 1);
 		const added = addedSecondTexture(b.shaderId, b.textureCount);
 		if (added && glow && glow.type === 0) {
+			// The batch just made is the first layer; cut out or blended, its alpha is the two textures' together.
+			if (added.alphaSum && material.blend !== Blend.Opaque) batches[batches.length - 1].material.alphaSum = { texture: glow.fdid, byColour: added.alphaSum === 'byColour' || undefined };
 			batches.push({
 				start: b.indexStart,
 				count: b.indexCount,

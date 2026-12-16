@@ -132,7 +132,8 @@ export function createModelMaterial(m: ModelMaterial, texture: THREE.Texture | n
 	}
 	if (m.addWhole) applyWholeTexture(material);
 	if (m.secondUv) applySecondCoordinates(material);
-	if (parallax?.every(Boolean)) applyParallax(material, parallax as THREE.Texture[]);
+	if (multiply && m.alphaSum) applyAlphaSum(material, multiply, !!m.alphaSum.byColour);
+	else if (parallax?.every(Boolean)) applyParallax(material, parallax as THREE.Texture[]);
 	else if (multiply && third && m.envMetal) applyEnvMetal(material, multiply, third);
 	else if (multiply && m.shine) applyShine(material, multiply, !!m.shine.tinted);
 	else if (multiply && m.reflected) applyReflectedLayers(material, multiply, third, m.reflected);
@@ -153,6 +154,27 @@ function applyWholeTexture(material: THREE.MeshLambertMaterial | THREE.MeshBasic
 		shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', '#ifdef USE_MAP\n\tdiffuseColor.rgb *= texture2D(map, vMapUv).rgb;\n#endif');
 	};
 	material.customProgramCacheKey = () => `${previousKey()}-whole`;
+}
+
+/**
+ * Adds a reflection's alpha to the surface's own, before the alpha test, as the client's combiners shader does for
+ * Mod_Add_Alpha and, weighed by the reflection's brightness, Mod_AddAlpha_Alpha.
+ */
+function applyAlphaSum(material: THREE.MeshLambertMaterial | THREE.MeshBasicMaterial, texture: THREE.Texture, byColour: boolean): void {
+	const previous = material.onBeforeCompile;
+	const previousKey = material.customProgramCacheKey.bind(material);
+	const weight = byColour ? ' * dot(sRGBTransferOETF(plus).rgb, vec3(0.3, 0.59, 0.11))' : '';
+	material.onBeforeCompile = (shader, renderer) => {
+		previous.call(material, shader, renderer);
+		shader.uniforms.uPlus = { value: texture };
+		shader.vertexShader = shader.vertexShader
+			.replace('#include <common>', '#include <common>\nvarying vec2 vUvPlus;')
+			.replace('#include <project_vertex>', `#include <project_vertex>\n${SECOND_REFLECTION.replace('vUvSecond', 'vUvPlus')}`);
+		shader.fragmentShader = shader.fragmentShader
+			.replace('#include <common>', '#include <common>\nvarying vec2 vUvPlus;\nuniform sampler2D uPlus;')
+			.replace('#include <map_fragment>', `#include <map_fragment>\n\t{\n\t\tvec4 plus = texture2D(uPlus, vUvPlus);\n\t\tdiffuseColor.a = min(diffuseColor.a + plus.a${weight} * opacity, 1.0);\n\t}`);
+	};
+	material.customProgramCacheKey = () => `${previousKey()}-alphasum${byColour ? '-colour' : ''}`;
 }
 
 /** Fog for a colour that is added whole (BlendAdd): only as much of the fog's own colour as the surface covers. */

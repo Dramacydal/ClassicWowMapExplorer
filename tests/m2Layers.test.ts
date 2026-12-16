@@ -11,9 +11,11 @@ test('a batch adds its second texture, and how, by the entry of the game\'s shad
 	// The same added as a reflection (entries 1, 2, 4, 7, 11 and 13 of the sphere map; 13 weighted).
 	for (const entry of [0x8001, 0x8004]) expect(addedSecondTexture(entry, 2)).toEqual({ weighted: false, environment: true, hiddenByFirst: false, blend: Blend.Add });
 	// The _Alpha ones (2, 7, 11) hide the shine where the first texture is opaque.
-	for (const entry of [0x8002, 0x8007]) expect(addedSecondTexture(entry, 2)).toEqual({ weighted: false, environment: true, hiddenByFirst: true, blend: Blend.Add });
+	expect(addedSecondTexture(0x8002, 2)).toEqual({ weighted: false, environment: true, hiddenByFirst: true, blend: Blend.Add });
+	// Mod_AddAlpha_Alpha (7) also adds the second's alpha, by its brightness, to the surface's.
+	expect(addedSecondTexture(0x8007, 2)).toEqual({ weighted: false, environment: true, hiddenByFirst: true, blend: Blend.Add, alphaSum: 'byColour' });
 	// Mod_Add_Alpha (11) adds the second whole, not by its alpha.
-	expect(addedSecondTexture(0x800b, 2)).toEqual({ weighted: false, environment: true, hiddenByFirst: true, blend: Blend.Add, whole: true });
+	expect(addedSecondTexture(0x800b, 2)).toEqual({ weighted: false, environment: true, hiddenByFirst: true, blend: Blend.Add, whole: true, alphaSum: 'plain' });
 	expect(addedSecondTexture(0x800d, 2)).toEqual({ weighted: true, environment: true, hiddenByFirst: false, blend: Blend.Add });
 	// On the second coordinates (15), another shader, and one texture.
 	for (const entry of [0x800f, 0x8003, 0x8008]) expect(addedSecondTexture(entry, 2)).toBeNull();
