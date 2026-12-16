@@ -464,18 +464,14 @@ uniform float uTime;
 #endif
 `;
 
-// Turns a billboard's vertices about its pivot, so the model's X faces the camera, Y lies to its right and Z up
-// (wowdev.wiki/M2#Bones). The view's axes are taken into model space, where the offset from the pivot is re-laid along
-// them, so what follows (projection, fog, reflections) sees the turned vertex.
-const BILLBOARD = /* glsl */ `
+// Turns a billboard about its pivot, so the model's X faces the camera, Y lies to its right and Z up
+// (wowdev.wiki/M2#Bones): the view's axes are taken into model space, and what the vertex has along the model's own is
+// laid along them, its offset from the pivot and its normal alike. So what follows (lighting, projection, fog) sees the
+// turned surface. The axes are found first thing in main(), before the normal is taken.
+const BILLBOARD_AXES = /* glsl */ `
 #ifdef M2_BILLBOARD
+	mat3 turn = mat3(1.0);
 	if (billboard.w > 1.5) {
-		vec3 centre = billboard.xyz;
-		vec3 offset = position - billboard.xyz;
-		#ifdef M2_SKINNED
-			centre = (animSkin * vec4(centre, 1.0)).xyz;
-			offset *= length(animSkin[0].xyz);
-		#endif
 		#ifdef USE_INSTANCING
 			mat3 toView = mat3(modelViewMatrix) * mat3(instanceMatrix);
 		#else
@@ -499,7 +495,21 @@ const BILLBOARD = /* glsl */ `
 			up = cross(axis, right);
 			front = axis;
 		}
-		transformed = centre + front * offset.x + right * offset.y + up * offset.z;
+		turn = mat3(front, right, up);
+	}
+#endif
+`;
+
+const BILLBOARD = /* glsl */ `
+#ifdef M2_BILLBOARD
+	if (billboard.w > 1.5) {
+		vec3 centre = billboard.xyz;
+		vec3 offset = position - billboard.xyz;
+		#ifdef M2_SKINNED
+			centre = (animSkin * vec4(centre, 1.0)).xyz;
+			offset *= length(animSkin[0].xyz);
+		#endif
+		transformed = centre + turn * offset;
 	}
 #endif
 `;
@@ -583,8 +593,8 @@ function applyModelAnimation(material: THREE.MeshLambertMaterial | THREE.MeshBas
 		Object.assign(shader.uniforms, { uTime: liquidTime, uUvScroll: { value: new THREE.Vector2(...(uvScroll ?? [0, 0])) }, uMask: { value: mask } }, skin ?? {});
 		shader.vertexShader = shader.vertexShader
 			.replace('#include <common>', `#include <common>\n${SKIN_VERTEX_PARS}`)
-			.replace('void main() {', `void main() {\n${SKIN_BASE}`)
-			.replace('#include <skinnormal_vertex>', '#ifdef M2_SKINNED\n\tobjectNormal = mat3(animSkin) * objectNormal;\n#endif')
+			.replace('void main() {', `void main() {\n${SKIN_BASE}\n${BILLBOARD_AXES}`)
+			.replace('#include <skinnormal_vertex>', '#ifdef M2_SKINNED\n\tobjectNormal = mat3(animSkin) * objectNormal;\n#endif\n#ifdef M2_BILLBOARD\n\t// The bone\'s own turn gives way to the camera\'s.\n\tif (billboard.w > 1.5) objectNormal = turn * normal;\n#endif')
 			.replace('#include <skinning_vertex>', '#ifdef M2_SKINNED\n\ttransformed = (animSkin * vec4(transformed, 1.0)).xyz;\n#endif' + BILLBOARD)
 			.replace('#include <uv_vertex>', '#include <uv_vertex>\n#if defined( M2_UV_SCROLL ) && defined( USE_MAP )\n\tvMapUv += uUvScroll * uTime;\n#endif')
 			.replace('#include <project_vertex>', `#include <project_vertex>\n${ENVIRONMENT_UV}`);
