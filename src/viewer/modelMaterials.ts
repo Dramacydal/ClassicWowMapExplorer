@@ -47,6 +47,7 @@ export function createModelMaterial(m: ModelMaterial, texture: THREE.Texture | n
 		transparent: m.opacity < 1,
 	};
 	const material = m.unlit ? new THREE.MeshBasicMaterial(params) : new THREE.MeshLambertMaterial(params);
+	if (m.tint) material.color.multiply(new THREE.Color().setRGB(...m.tint, THREE.SRGBColorSpace));
 	// What glows at night (lit windows) shows its texture brighter, by the colour set in setNightGlow (black until then).
 	if (m.nightGlow && material instanceof THREE.MeshLambertMaterial) {
 		material.emissive.setRGB(0, 0, 0);
@@ -68,10 +69,17 @@ export function createModelMaterial(m: ModelMaterial, texture: THREE.Texture | n
 			break;
 		case Blend.NoAlphaAdd:
 		case Blend.Add:
-		case Blend.BlendAdd:
 			material.transparent = true;
 			material.depthWrite = false;
 			material.blending = THREE.AdditiveBlending;
+			break;
+		case Blend.BlendAdd:
+			// The colour is added whole and the alpha only dims what's behind (wowdev.wiki/Rendering, EGxBlend).
+			material.transparent = true;
+			material.depthWrite = false;
+			material.blending = THREE.CustomBlending;
+			material.blendSrc = THREE.OneFactor;
+			material.blendDst = THREE.OneMinusSrcAlphaFactor;
 			break;
 		case Blend.Mod:
 		case Blend.Mod2x:
@@ -87,9 +95,21 @@ export function createModelMaterial(m: ModelMaterial, texture: THREE.Texture | n
 	else if (multiply && m.shine) applyShine(material, multiply, !!m.shine.tinted);
 	else if (multiply && m.reflected) applyReflectedLayers(material, multiply, third, m.reflected);
 	else if (multiply) (m.layer ? applyBlendLayer : applySecondLayer)(material, multiply, m);
+	if (m.blend === Blend.BlendAdd) applyPremultipliedFog(material);
 	if (material.transparent || m.unlit) setNoShadow(material);
 	if (material instanceof THREE.MeshLambertMaterial) applyTerrainShadow(material);
 	return material;
+}
+
+/** Fog for a colour that is added whole (BlendAdd): only as much of the fog's own colour as the surface covers. */
+function applyPremultipliedFog(material: THREE.MeshLambertMaterial | THREE.MeshBasicMaterial): void {
+	const previous = material.onBeforeCompile;
+	const previousKey = material.customProgramCacheKey.bind(material);
+	material.onBeforeCompile = (shader, renderer) => {
+		previous.call(material, shader, renderer);
+		shader.fragmentShader = shader.fragmentShader.replace('#include <fog_fragment>', '#include <fog_fragment>\n#ifdef USE_FOG\n\tgl_FragColor.rgb -= fogColor * fogFactor * (1.0 - gl_FragColor.a);\n#endif');
+	};
+	material.customProgramCacheKey = () => `${previousKey()}-premultiplied-fog`;
 }
 
 // The normal in view space, after project_vertex; taken as in ENVIRONMENT_UV.
@@ -111,8 +131,17 @@ const EDGE_FADE = /* glsl */ `
 		vEdgeFade = clamp(facing * facing, 0.0, 1.0);
 	}
 `;
-// The second texture's coordinates on a sphere map of the view, as in ENVIRONMENT_UV.
+// The second texture's coordinates on a sphere map of the view, as in ENVIRONMENT_UV: the client's formula (its combiners_uber shaders, in a view space looking along +z).
+// Buildings keep the mirrored one: their shader hasn't been read.
 const SECOND_REFLECTION = /* glsl */ `
+	{
+		${VIEW_NORMAL}
+		vec3 secondReflect = reflect(normalize(mvPosition.xyz), viewNormal);
+		vUvSecond = 0.5 - secondReflect.xy / (2.0 * length(vec3(secondReflect.xy, secondReflect.z + 1.0)));
+	}
+`;
+
+const BUILDING_REFLECTION = /* glsl */ `
 	{
 		${VIEW_NORMAL}
 		vec3 secondReflect = reflect(normalize(mvPosition.xyz), viewNormal);
@@ -223,7 +252,7 @@ function applyShine(material: THREE.MeshLambertMaterial | THREE.MeshBasicMateria
 		shader.uniforms.uSecond = { value: reflection };
 		shader.vertexShader = shader.vertexShader
 			.replace('#include <common>', '#include <common>\nvarying vec2 vUvSecond;')
-			.replace('#include <project_vertex>', `#include <project_vertex>\n${SECOND_REFLECTION}`);
+			.replace('#include <project_vertex>', `#include <project_vertex>\n${BUILDING_REFLECTION}`);
 		shader.fragmentShader = shader.fragmentShader
 			.replace('#include <common>', '#include <common>\nvarying vec2 vUvSecond;\nuniform sampler2D uSecond;')
 			.replace('#include <opaque_fragment>', `{
@@ -252,7 +281,7 @@ function applyEnvMetal(material: THREE.MeshLambertMaterial | THREE.MeshBasicMate
 		shader.vertexShader = shader.vertexShader
 			.replace('#include <common>', '#include <common>\nattribute float layerWeight;\nvarying float vLayerWeight;\nvarying vec2 vUvSecond;')
 			.replace('#include <uv_vertex>', '#include <uv_vertex>\n\tvLayerWeight = layerWeight;')
-			.replace('#include <project_vertex>', `#include <project_vertex>\n${SECOND_REFLECTION}`);
+			.replace('#include <project_vertex>', `#include <project_vertex>\n${BUILDING_REFLECTION}`);
 		shader.fragmentShader = shader.fragmentShader
 			.replace('#include <common>', '#include <common>\nvarying float vLayerWeight;\nvarying vec2 vUvSecond;\nuniform sampler2D uSecond;\nuniform sampler2D uThird;')
 			.replace('#include <map_fragment>', 'vec4 layers = mix(texture2D(uSecond, vMapUv), texture2D(map, vMapUv), vLayerWeight);\n\tdiffuseColor.rgb *= layers.rgb;')
@@ -373,7 +402,7 @@ const ENVIRONMENT_UV = /* glsl */ `
 		#ifdef M2_ENVIRONMENT_MASK
 			vMaskUv = vMapUv;
 		#endif
-		vMapUv = envReflect.xy / envScale + 0.5;
+		vMapUv = 0.5 - envReflect.xy / envScale;
 	}
 #endif
 `;

@@ -75,6 +75,8 @@ export interface ModelMaterial {
 	shine?: { texture: number; tinted?: true };
 	/** Buildings: a second layer and a reflection (file IDs) by ModelData.layerWeights, see WMO_SHADER_TWO_LAYER_ENV_METAL. */
 	envMetal?: { second: number; reflection: number };
+	/** The batch's colour (M2Color), sRGB 0-1, when it isn't white. */
+	tint?: [number, number, number];
 	/** Blended less the more edge-on the surface is seen. */
 	multiplyEdgeFade?: true;
 	/** Steady scroll of the `multiply` texture, as uvScroll is of the first. */
@@ -426,6 +428,8 @@ function dressM2(prepared: PreparedM2, options: M2Options) {
 		const texture = m2.textures[m2.textureCombos[b.textureComboIndex] ?? -1];
 		const opacity = (m2.transparency[b.transparencyIndex] ?? 1) * (b.colorIndex >= 0 ? m2.colorAlpha[b.colorIndex] ?? 1 : 1);
 		if (opacity <= 0.01 || b.indexCount === 0) return;
+		const rgb = b.colorIndex >= 0 ? m2.colorRgb[b.colorIndex] : undefined;
+		const tint = rgb?.some((c) => c < 0.999) ? rgb : undefined;
 		// Group 0 holds the body (0) and hairstyles (1+); the others default to variant 1, except
 		// the head (group 32), whose variant 1 is an empty stub, and eye glow (group 17), which
 		// newer models (the goblins, the HD races) give a variant 1 and is only shown when chosen.
@@ -469,6 +473,7 @@ function dressM2(prepared: PreparedM2, options: M2Options) {
 				unlit: !!(material.flags & M2_MATERIAL_UNLIT),
 				unfogged: !!(material.flags & M2_MATERIAL_UNFOGGED),
 				opacity,
+				tint,
 				uvScroll: m2.uvScroll[b.uvAnimationIndex] ?? undefined,
 				environment: environmentLayer(b, m2.coordCombos) || multiplied?.firstReflected || undefined,
 				reflected,
@@ -503,6 +508,7 @@ function dressM2(prepared: PreparedM2, options: M2Options) {
 					// A reflection's coordinates take no scroll (the client gives them no texture transform); what scrolls
 					// there is the mask, which is the first texture.
 					uvScroll: m2.uvScroll[b.uvAnimationIndex + (added.environment ? 0 : 1)] ?? undefined,
+					tint,
 					environment: added.environment || undefined,
 					secondUv: added.secondCoordinates,
 					maskTexture: added.hiddenByFirst && texture && texture.type === 0 ? texture.fdid : undefined,

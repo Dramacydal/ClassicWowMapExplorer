@@ -165,13 +165,16 @@ void main() {
 		#ifdef ADDITIVE
 			// Glow fades out into the fog rather than turning fog-coloured.
 			gl_FragColor.rgb *= 1.0 - fogFactor;
+		#elif defined( BLEND_ADD )
+			// Added whole, so only as much of the fog's colour as the particle covers.
+			gl_FragColor.rgb = mix(gl_FragColor.rgb, fogColor * gl_FragColor.a, fogFactor);
 		#else
 			gl_FragColor.rgb = mix(gl_FragColor.rgb, fogColor, fogFactor);
 		#endif
 	#endif
 }`;
 
-const additive = (blend: number) => blend === Blend.Add || blend === Blend.NoAlphaAdd || blend === Blend.BlendAdd;
+const additive = (blend: number) => blend === Blend.Add || blend === Blend.NoAlphaAdd;
 
 /** A keyed value at t (0-1 of the life), one component. */
 function lifeValue(keys: LifeKeys, t: number, stride: number, component: number, fallback: number): number {
@@ -216,10 +219,13 @@ function createMaterial(blend: number, cols: number, rows: number, layers?: Part
 			uGain: { value: (layers?.colorGain ?? 1) ** 2.2 },
 			uAlphaGain: { value: layers?.alphaGain ?? 1 },
 		}]),
-		defines: { ...(add && { ADDITIVE: '' }), ...(layers && { LAYERS: '' }), ...(layers?.threeColors && { THREE_COLORS: '' }) },
+		defines: { ...(add && { ADDITIVE: '' }), ...(blend === Blend.BlendAdd && { BLEND_ADD: '' }), ...(layers && { LAYERS: '' }), ...(layers?.threeColors && { THREE_COLORS: '' }) },
 		transparent: true,
 		depthWrite: false,
-		blending: add ? THREE.AdditiveBlending : THREE.NormalBlending,
+		// BlendAdd adds the colour whole, its alpha only dimming what's behind.
+		...(blend === Blend.BlendAdd
+			? { blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor }
+			: { blending: add ? THREE.AdditiveBlending : THREE.NormalBlending }),
 		fog: true,
 	});
 }

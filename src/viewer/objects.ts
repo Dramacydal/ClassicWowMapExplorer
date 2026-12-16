@@ -995,7 +995,7 @@ export class ObjectManager {
 		};
 		if (skin || m.uvScroll || m.collision) return create();
 		// Everything createModelMaterial (and applyWalkable) goes by.
-		const key = `${building ? 1 : 0}:${texture?.id ?? 0}:${baked ? 1 : 0}:${m.blend}:${m.twoSided ? 1 : 0}:${m.unlit ? 1 : 0}:${m.unfogged ? 1 : 0}:${m.opacity}:${m.nightGlow ?? 0}:${m.environment ? 1 : 0}:${mask?.id ?? 0}:${multiply?.id ?? 0}:${m.multiply2x ? 1 : 0}${m.multiplyAlpha ?? ''}${m.multiplyEdgeFade ? 'f' : ''}${m.multiplyEnvironment ? 'e' : ''}${m.multiplyFirstUv ? '1' : ''}${m.secondUv ? '2' : ''}:${m.envMetal ? `E${third?.id ?? 0}` : ''}:${m.shine ? (m.shine.tinted ? 'T' : 'S') : ''}:${m.reflected ? `${m.reflected.entry},${third?.id ?? 0},${m.reflected.weight},${m.reflected.scroll ?? ''}` : ''}${m.layer ? (m.layerOpaque ? 'o' : 'l') : ''}:${m.multiplyScroll ?? ''}`;
+		const key = `${building ? 1 : 0}:${texture?.id ?? 0}:${baked ? 1 : 0}:${m.blend}:${m.twoSided ? 1 : 0}:${m.unlit ? 1 : 0}:${m.unfogged ? 1 : 0}:${m.opacity}:${m.nightGlow ?? 0}:${m.environment ? 1 : 0}:${mask?.id ?? 0}:${multiply?.id ?? 0}:${m.multiply2x ? 1 : 0}${m.multiplyAlpha ?? ''}${m.multiplyEdgeFade ? 'f' : ''}${m.multiplyEnvironment ? 'e' : ''}${m.multiplyFirstUv ? '1' : ''}${m.secondUv ? '2' : ''}:${m.envMetal ? `E${third?.id ?? 0}` : ''}:${m.shine ? (m.shine.tinted ? 'T' : 'S') : ''}:${m.reflected ? `${m.reflected.entry},${third?.id ?? 0},${m.reflected.weight},${m.reflected.scroll ?? ''}` : ''}${m.layer ? (m.layerOpaque ? 'o' : 'l') : ''}:${m.multiplyScroll ?? ''}:${m.tint ?? ''}`;
 		let shared = this.sharedMaterials.get(key);
 		if (!shared) {
 			shared = { material: create(), refs: 0 };

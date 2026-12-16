@@ -187,6 +187,8 @@ export interface M2File {
 	transparency: number[];
 	/** Static colour alpha per colour slot, 0-1. */
 	colorAlpha: number[];
+	/** Static colour per colour slot, sRGB 0-1: what the batch's textures are multiplied by. */
+	colorRgb: [number, number, number][];
 	/** Per texture-transform combo: steady UV scroll in texture units per second (scrolling fire, water). */
 	uvScroll: ([number, number] | null)[];
 	skinFdids: number[];
@@ -343,6 +345,10 @@ export function parseM2(bytes: Uint8Array): M2File {
 	// Colours: M2Color = color track (vec3) + alpha track (fixed16), 40 bytes.
 	const colorAlpha = Array.from({ length: colors.count }, (_, i) =>
 		firstTrackValue(view, b, colors.offset + i * 40 + 20, (at) => view.getInt16(at, true) / 32767) ?? 1);
+	const colorRgb = Array.from({ length: colors.count }, (_, i): [number, number, number] => {
+		const channel = (c: number) => firstTrackValue(view, b, colors.offset + i * 40, (at) => view.getFloat32(at + c * 4, true)) ?? 1;
+		return [channel(0), channel(1), channel(2)];
+	});
 
 	return {
 		version,
@@ -356,6 +362,7 @@ export function parseM2(bytes: Uint8Array): M2File {
 		coordCombos: coords,
 		transparency,
 		colorAlpha,
+		colorRgb,
 		uvScroll,
 		skinFdids: skinFdids.slice(0, Math.max(1, skinCount)),
 		animFiles,
