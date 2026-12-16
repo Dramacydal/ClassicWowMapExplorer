@@ -567,11 +567,13 @@ export class ObjectManager {
 			return;
 		}
 		const start = performance.now();
-		entry.textures = [...new Set([...data.batches.flatMap((b) => [b.material.texture, b.material.maskTexture ?? 0, b.material.multiply ?? b.material.layer ?? b.material.reflected?.second ?? 0, b.material.reflected?.third ?? 0, b.material.shine?.texture ?? 0, b.material.envMetal?.second ?? 0, b.material.envMetal?.reflection ?? 0]), ...(data.emitters ?? []).map((e) => e.texture)].filter((t) => t))];
+		entry.textures = [...new Set([...data.batches.flatMap((b) => [b.material.texture, b.material.maskTexture ?? 0, b.material.multiply ?? b.material.layer ?? b.material.reflected?.second ?? 0, b.material.reflected?.third ?? 0, b.material.shine?.texture ?? 0, b.material.envMetal?.second ?? 0, b.material.envMetal?.reflection ?? 0]), ...(data.emitters ?? []).flatMap((e) => [e.texture, ...(e.layers?.textures ?? [])])].filter((t) => t))];
 		const textures = await this.textures.acquire(entry.textures);
 		entry.emitters = (data.emitters ?? []).flatMap((def) => {
 			const texture = textures.get(def.texture);
-			return texture ? [{ def, texture }] : [];
+			const second = textures.get(def.layers?.textures[0] ?? 0), third = textures.get(def.layers?.textures[1] ?? 0);
+			const layers: [THREE.Texture, THREE.Texture] | undefined = second && third ? [second, third] : undefined;
+			return texture ? [{ def, texture, layers }] : [];
 		});
 
 		const geometry = new THREE.BufferGeometry();

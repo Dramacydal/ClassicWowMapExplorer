@@ -15,6 +15,8 @@ const MAX_STEP = 0.1;
 export interface LoadedEmitter {
 	def: ParticleEmitter;
 	texture: THREE.Texture;
+	/** A multi-texture emitter's further textures (ParticleEmitter.layers). */
+	layers?: [THREE.Texture, THREE.Texture];
 }
 
 /** A placed model's emitters this frame: its instance key and world matrix. */
@@ -33,11 +35,17 @@ interface Particle {
 	life: number;
 	/** Instance scale times the particle's own size variation. */
 	size: number;
+	/** What scales the height, as size does the width. */
+	sizeY: number;
 	/** Yards per second squared, pulling toward world down. */
 	gravity: number;
+	drift?: [number, number, number];
 	angle: number;
 	spin: number;
 	cell: number;
+	/** Multi-texture particles: where the two further layers start, and how they drift. */
+	uv?: [number, number, number, number];
+	uvDrift?: [number, number, number, number];
 	def: ParticleEmitter;
 	/** For an emitter that moves its particles with it: how it moved this frame. */
 	anchor?: { delta: THREE.Matrix4 };
@@ -63,6 +71,8 @@ interface Group {
 	offset: THREE.InstancedBufferAttribute;
 	color: THREE.InstancedBufferAttribute;
 	shape: THREE.InstancedBufferAttribute;
+	tail: THREE.InstancedBufferAttribute;
+	layers: THREE.InstancedBufferAttribute;
 	particles: Particle[];
 	seen: number;
 }
@@ -70,8 +80,16 @@ interface Group {
 const VERTEX = /* glsl */ `
 attribute vec3 offset;
 attribute vec4 color;
-/** Half size, rotation, flipbook cell. */
-attribute vec3 shape;
+/** Half width, rotation, flipbook cell, half height. */
+attribute vec4 shape;
+/** From a tail particle to the end of its tail (world), zero for the others. */
+attribute vec3 tail;
+#ifdef LAYERS
+	/** Where the second and third textures are at (xy each). */
+	attribute vec4 layers;
+	uniform vec2 uLayerScale;
+	varying vec4 vLayerUv;
+#endif
 uniform vec2 uGrid;
 varying vec2 vUv;
 varying vec4 vColor;
@@ -82,12 +100,27 @@ void main() {
 	vec4 mvPosition = viewMatrix * vec4(offset, 1.0);
 	float c = cos(shape.y), s = sin(shape.y);
 	vec2 corner = position.xy;
-	mvPosition.xy += mat2(c, s, -s, c) * corner * shape.x;
+	if (tail == vec3(0.0)) {
+		mvPosition.xy += mat2(c, s, -s, c) * (corner * shape.xw);
+	} else {
+		// A streak from the particle to its tail's end, as wide as a head.
+		vec4 end = viewMatrix * vec4(offset + tail, 1.0);
+		vec2 way = end.xy - mvPosition.xy;
+		way = dot(way, way) > 1e-10 ? normalize(way) : vec2(0.0, 1.0);
+		float along = 0.5 + 0.5 * corner.y;
+		mvPosition.xyz = mix(mvPosition.xyz, end.xyz, along);
+		// (way.y, -way.x) across, so the quad stays wound to face the camera.
+		mvPosition.xy += vec2(way.y, -way.x) * corner.x * shape.x;
+	}
 	gl_Position = projectionMatrix * mvPosition;
 	float col = mod(shape.z, uGrid.x);
 	float row = floor(shape.z / uGrid.x);
 	// Row 0 is the top of the texture, as for model UVs.
 	vUv = (vec2(col, row) + vec2(0.5 + 0.5 * corner.x, 0.5 - 0.5 * corner.y)) / uGrid;
+	#ifdef LAYERS
+		vec2 across = vec2(0.5 + 0.5 * corner.x, 0.5 - 0.5 * corner.y);
+		vLayerUv = vec4(across * uLayerScale.x, across * uLayerScale.y) + layers;
+	#endif
 	// Key colours are sRGB; lighting maths here is linear.
 	vColor = vec4(pow(color.rgb, vec3(2.2)), color.a);
 	#include <logdepthbuf_vertex>
@@ -97,6 +130,13 @@ void main() {
 const FRAGMENT = /* glsl */ `
 uniform sampler2D map;
 uniform float uAlphaTest;
+#ifdef LAYERS
+	uniform sampler2D map1;
+	uniform sampler2D map2;
+	uniform float uGain;
+	uniform float uAlphaGain;
+	varying vec4 vLayerUv;
+#endif
 varying vec2 vUv;
 varying vec4 vColor;
 #include <common>
@@ -105,6 +145,17 @@ varying vec4 vColor;
 void main() {
 	#include <logdepthbuf_fragment>
 	vec4 c = texture2D(map, vUv) * vColor;
+	#ifdef LAYERS
+		vec4 second = texture2D(map1, vLayerUv.xy);
+		vec4 third = texture2D(map2, vLayerUv.zw);
+		c *= vec4(second.rgb, second.a * third.a);
+		#ifdef THREE_COLORS
+			c.rgb *= third.rgb;
+		#endif
+		c.rgb *= uGain;
+		// The alphas have a factor of their own, as in the client's shader.
+		c.a = min(c.a * uAlphaGain, 1.0);
+	#endif
 	if (c.a <= uAlphaTest) discard;
 	gl_FragColor = c;
 	#include <tonemapping_fragment>
@@ -138,7 +189,18 @@ function lifeValue(keys: LifeKeys, t: number, stride: number, component: number,
 	return at(n - 1);
 }
 
-function createMaterial(blend: number, cols: number, rows: number): THREE.ShaderMaterial {
+/** Emitter flag: a sphere's particles set off along z (HemisphereUpDirection). */
+const SPHERE_UPWARDS = 0x100;
+/** Emitter flag: a tail is no longer than the particle's age (ClampTailToAge). */
+const CLAMP_TAIL_TO_AGE = 0x400;
+
+/** A new particle's scales of its width and height. */
+function sizes(def: ParticleEmitter, scale: number): { size: number; sizeY: number } {
+	const size = scale * (1 + rand(def.scaleVary));
+	return { size, sizeY: def.scaleVaryY === undefined ? size : scale * (1 + rand(def.scaleVaryY)) };
+}
+
+function createMaterial(blend: number, cols: number, rows: number, layers?: ParticleEmitter['layers']): THREE.ShaderMaterial {
 	const add = additive(blend);
 	return new THREE.ShaderMaterial({
 		vertexShader: VERTEX,
@@ -147,8 +209,14 @@ function createMaterial(blend: number, cols: number, rows: number): THREE.Shader
 			map: { value: null },
 			uGrid: { value: new THREE.Vector2(cols, rows) },
 			uAlphaTest: { value: blend === Blend.AlphaKey || blend === Blend.Opaque ? 0.5 : 0.004 },
+			map1: { value: null },
+			map2: { value: null },
+			uLayerScale: { value: new THREE.Vector2(...(layers?.scale ?? [1, 1])) },
+			// The client's factor is on sRGB-encoded colours; these are linear.
+			uGain: { value: (layers?.colorGain ?? 1) ** 2.2 },
+			uAlphaGain: { value: layers?.alphaGain ?? 1 },
 		}]),
-		defines: add ? { ADDITIVE: '' } : {},
+		defines: { ...(add && { ADDITIVE: '' }), ...(layers && { LAYERS: '' }), ...(layers?.threeColors && { THREE_COLORS: '' }) },
 		transparent: true,
 		depthWrite: false,
 		blending: add ? THREE.AdditiveBlending : THREE.NormalBlending,
@@ -261,7 +329,8 @@ export class ParticleSystem {
 	}
 
 	private groupFor(e: LoadedEmitter, frame: number): Group {
-		const key = `${e.texture.id}:${e.def.blend}:${e.def.cols}x${e.def.rows}`;
+		const layers = e.layers && e.def.layers;
+		const key = `${e.texture.id}:${e.def.blend}:${e.def.cols}x${e.def.rows}` + (layers ? `:${e.layers![0].id},${e.layers![1].id},${layers.scale},${layers.colorGain},${layers.alphaGain},${layers.threeColors}` : '');
 		let g = this.groups.get(key);
 		if (!g) {
 			// Each group owns its quad: disposing a geometry frees its buffers on the GPU, which
@@ -270,19 +339,25 @@ export class ParticleSystem {
 			geometry.setIndex([0, 1, 2, 0, 2, 3]);
 			geometry.setAttribute('position', new THREE.Float32BufferAttribute(QUAD, 3));
 			const attribute = (size: number) => new THREE.InstancedBufferAttribute(new Float32Array(MAX_PER_GROUP * size), size).setUsage(THREE.DynamicDrawUsage);
-			const offset = attribute(3), color = attribute(4), shape = attribute(3);
+			const offset = attribute(3), color = attribute(4), shape = attribute(4), tail = attribute(3), layerUv = attribute(4);
 			geometry.setAttribute('offset', offset);
 			geometry.setAttribute('color', color);
 			geometry.setAttribute('shape', shape);
+			geometry.setAttribute('tail', tail);
+			geometry.setAttribute('layers', layerUv);
 			geometry.instanceCount = 0;
-			const material = createMaterial(e.def.blend, e.def.cols, e.def.rows);
+			const material = createMaterial(e.def.blend, e.def.cols, e.def.rows, layers);
 			material.uniforms.map.value = e.texture;
+			if (layers) {
+				material.uniforms.map1.value = e.layers![0];
+				material.uniforms.map2.value = e.layers![1];
+			}
 			const mesh = new THREE.Mesh(geometry, material);
 			mesh.frustumCulled = false;
 			// After the scene's other see-through things (water), which is mostly right for fire.
 			mesh.renderOrder = 2;
 			this.group.add(mesh);
-			g = { mesh, offset, color, shape, particles: [], seen: frame };
+			g = { mesh, offset, color, shape, tail, layers: layerUv, particles: [], seen: frame };
 			this.groups.set(key, g);
 		}
 		g.seen = frame;
@@ -309,8 +384,22 @@ export class ParticleSystem {
 			let dx = Math.sin(polar) * Math.sin(azimuth), dy = Math.sin(polar) * Math.cos(azimuth), dz = Math.cos(polar);
 			let px: number, py: number, pz: number;
 			if (def.type === EMITTER_SPHERE) {
+				// A sphere's vertical range is the elevation from the x-y plane (wowdev.wiki/M2): with none, a flat disc
+				// born across its radius. With one, kept as above, which the portals are right by.
+				const disc = def.verticalRange === 0 && def.horizontalRange > 0;
+				if (disc) {
+					dx = Math.sin(azimuth); dy = Math.cos(azimuth); dz = 0;
+				}
 				const radius = def.areaLength + Math.random() * (def.areaWidth - def.areaLength);
 				px = dx * radius; py = dy * radius; pz = dz * radius;
+				// Thrown away from the point (0, 0, zSource), or without one straight up where the flag says so, else
+				// along the way out of the centre (wowdev.wiki/M2, WebWowViewerCpp's CSphereGenerator).
+				if (def.zSource !== 0) {
+					const len = Math.hypot(px, py, pz - def.zSource) || 1;
+					dx = px / len; dy = py / len; dz = (pz - def.zSource) / len;
+				} else if (def.flags & SPHERE_UPWARDS) {
+					dx = 0; dy = 0; dz = 1;
+				}
 			} else {
 				px = rand(def.areaLength / 2); py = rand(def.areaWidth / 2); pz = 0;
 				if (def.zSource > 0) {
@@ -330,10 +419,16 @@ export class ParticleSystem {
 				vz: m[2] * vx + m[6] * vy + m[10] * vz,
 				age: 0,
 				life: def.life * (1 + rand(def.lifeVary)),
-				size: scale * (1 + rand(def.scaleVary)),
+				...sizes(def, scale),
 				gravity: def.gravity * scale,
+				// The matrix carries the model's scale, as `scale` does for the gravity.
+				drift: def.drift && [0, 1, 2].map((r) => m[r] * def.drift![0] + m[4 + r] * def.drift![1]) as [number, number, number],
 				angle: def.baseSpin + rand(def.baseSpinVary),
 				spin: def.spin + rand(def.spinVary),
+				...(def.layers && {
+					uv: [Math.random(), Math.random(), Math.random(), Math.random()] as [number, number, number, number],
+					uvDrift: def.layers.drift.map((d, k) => d + Math.random() * def.layers!.driftRange[k]) as [number, number, number, number],
+				}),
 				cell: def.randomCell ? Math.floor(Math.random() * cells) : 0,
 				def,
 				anchor: state.anchors?.[i],
@@ -346,6 +441,8 @@ export class ParticleSystem {
 		const offset = g.offset.array as Float32Array;
 		const color = g.color.array as Float32Array;
 		const shape = g.shape.array as Float32Array;
+		const tail = g.tail.array as Float32Array;
+		const layerUv = g.layers.array as Float32Array;
 		let n = 0;
 		for (let i = 0; i < list.length; i++) {
 			const p = list[i];
@@ -354,6 +451,9 @@ export class ParticleSystem {
 			const def = p.def;
 			// World y is up.
 			p.vy -= p.gravity * dt;
+			if (p.drift) {
+				p.vx += p.drift[0] * dt; p.vy += p.drift[1] * dt; p.vz += p.drift[2] * dt;
+			}
 			if (def.drag > 0) {
 				const keep = Math.max(0, 1 - def.drag * dt);
 				p.vx *= keep; p.vy *= keep; p.vz *= keep;
@@ -363,21 +463,29 @@ export class ParticleSystem {
 			const t = p.age / p.life;
 			list[n] = p;
 			offset[n * 3] = p.x; offset[n * 3 + 1] = p.y; offset[n * 3 + 2] = p.z;
+			// Back the way it came, by the travel of the tail's length, no longer than it has lived where the flag says.
+			const back = def.tail ? -(def.flags & CLAMP_TAIL_TO_AGE ? Math.min(def.tail, p.age) : def.tail) : 0;
+			tail[n * 3] = p.vx * back; tail[n * 3 + 1] = p.vy * back; tail[n * 3 + 2] = p.vz * back;
+			if (p.uv) {
+				// Only the fraction counts, which keeps the floats fine-grained.
+				for (let k = 0; k < 4; k++) layerUv[n * 4 + k] = (p.uv[k] + p.uvDrift![k] * p.age) % 1;
+			}
 			color[n * 4] = lifeValue(def.color, t, 3, 0, 1);
 			color[n * 4 + 1] = lifeValue(def.color, t, 3, 1, 1);
 			color[n * 4 + 2] = lifeValue(def.color, t, 3, 2, 1);
 			color[n * 4 + 3] = lifeValue(def.alpha, t, 1, 0, 1);
-			shape[n * 3] = lifeValue(def.scale, t, 1, 0, 1) * p.size;
-			shape[n * 3 + 1] = p.angle;
+			shape[n * 4] = lifeValue(def.scale, t, 2, 0, 1) * p.size;
+			shape[n * 4 + 1] = p.angle;
 			const cells = def.rows * def.cols;
-			shape[n * 3 + 2] = def.cell.times.length ? Math.min(cells - 1, Math.floor(lifeValue(def.cell, t, 1, 0, 0))) : p.cell;
+			shape[n * 4 + 3] = lifeValue(def.scale, t, 2, 1, 1) * p.sizeY;
+			shape[n * 4 + 2] = def.cell.times.length ? Math.min(cells - 1, Math.floor(lifeValue(def.cell, t, 1, 0, 0))) : p.cell;
 			n++;
 		}
 		list.length = n;
 		g.mesh.geometry.instanceCount = n;
 		g.mesh.visible = n > 0;
 		if (n) {
-			for (const a of [g.offset, g.color, g.shape]) {
+			for (const a of [g.offset, g.color, g.shape, g.tail, g.layers]) {
 				a.clearUpdateRanges();
 				a.addUpdateRange(0, n * a.itemSize);
 				a.needsUpdate = true;

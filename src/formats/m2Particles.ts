@@ -1,3 +1,4 @@
+import { chunks } from './chunks';
 import { multiply, translation, type Mat4 } from '../explorer/mat4';
 import { m2Skeleton, standPose, standPoses, type Skeleton } from './m2Pose';
 
@@ -7,6 +8,68 @@ const TRACK_SIZE = 20;
 /** Emitter flags. */
 const RANDOM_TEXTURE_CELL = 0x10000;
 const MULTI_TEXTURE = 0x10000000;
+/** Emitter flag: ScaleVary.y sizes the height by a draw of its own (UnscaledSizeVariation). */
+const SEPARATE_SIZE_VARY = 0x80000;
+/** Multi-texture emitters: all three textures' colours count, not only two; and the alpha's factor is 4, not 2. */
+const MULTI_THREE_COLORS = 0x40000000;
+const MULTI_MODX4 = 0x20000000;
+
+/** The two further textures of a multi-texture particle, each laid at its own scale and drifting across it. */
+export interface ParticleLayers {
+	textures: [number, number];
+	/** Repeats of each across the particle. */
+	scale: [number, number];
+	/** Drift in textures per second (x, y of each), and how far above it a particle's own may be. */
+	drift: [number, number, number, number];
+	driftRange: [number, number, number, number];
+	/** The third texture colours the particle too, rather than only cutting it by its alpha. */
+	threeColors: boolean;
+	/**
+	 * What the client multiplies the product by (its particle_3colortex_3alphatex shader): the colour by 4 with three
+	 * colours and by 2 with two, the alpha by 4 with Modx4 and by 2 without. Which of its two bits is which flag is
+	 * read from their names on wowdev.wiki.
+	 */
+	colorGain: 2 | 4;
+	alphaGain: 2 | 4;
+}
+
+/** A number of 6 integer and 9 fraction bits and a sign (wowdev.wiki/M2, fp_6_9). */
+export function fixed69(v: number): number {
+	const size = (v & 0x7fff) / 512;
+	return v & 0x8000 ? -size : size;
+}
+
+/** Emitter flags: its particles are heads, tails, or both (wowdev.wiki/M2); both are drawn as heads here. */
+const HEAD_STYLE = 0x20000;
+const TAIL_STYLE = 0x40000;
+/**
+ * The EXP2 chunk's zSource of each emitter, or null without the chunk. It stands in for the emitter's own zSource
+ * track, which holds a filler (255) in files that have it.
+ */
+function extendedZSources(bytes: Uint8Array): number[] | null {
+	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+	for (const c of chunks(bytes)) {
+		if (c.id !== 'EXP2' && c.id !== '2PXE') continue;
+		const count = view.getUint32(c.offset, true);
+		const at = c.offset + view.getUint32(c.offset + 4, true);
+		// M2ExtendedParticle: zSource, colorMult, alphaMult and the alpha cutoff's two arrays.
+		return Array.from({ length: count }, (_, i) => view.getFloat32(at + i * 28, true));
+	}
+	return null;
+}
+
+/** The gravity track's values are packed vectors, not the pull along -z (wowdev.wiki/M2, Compressed Particle Gravity). */
+const COMPRESSED_GRAVITY = 0x800000;
+
+/** A packed gravity value as an acceleration in model space (z up): int8 x and y of a unit direction, int16 size. */
+export function unpackGravity(view: DataView, o: number): [number, number, number] {
+	const x = view.getInt8(o) / 128;
+	const y = view.getInt8(o + 1) / 128;
+	const size = view.getInt16(o + 2, true) * 0.04238648;
+	// The sign of the size is that of z, which the direction leaves out.
+	const z = Math.sqrt(Math.max(0, 1 - x * x - y * y)) * (size < 0 ? -1 : 1);
+	return [x * Math.abs(size), y * Math.abs(size), z * Math.abs(size)];
+}
 
 export const EMITTER_PLANE = 1;
 export const EMITTER_SPHERE = 2;
@@ -39,6 +102,8 @@ export interface ParticleEmitter {
 	verticalRange: number;
 	horizontalRange: number;
 	gravity: number;
+	/** A packed gravity's pull sideways, in model space (x, y). */
+	drift?: [number, number];
 	life: number;
 	lifeVary: number;
 	/** Particles per second. */
@@ -52,6 +117,7 @@ export interface ParticleEmitter {
 	baseSpin: number;
 	baseSpinVary: number;
 	scaleVary: number;
+	scaleVaryY?: number;
 	/** RGB 0-1. */
 	color: LifeKeys;
 	alpha: LifeKeys;
@@ -60,6 +126,10 @@ export interface ParticleEmitter {
 	/** Flipbook cell over life; empty for a fixed (or random) cell. */
 	cell: LifeKeys;
 	randomCell: boolean;
+	/** Multi-texture particles' further layers. */
+	layers?: ParticleLayers;
+	/** Tail particles (streaks back along their motion): the tail's length in seconds of travel. */
+	tail?: number;
 }
 
 /**
@@ -101,6 +171,10 @@ export function parseParticleEmitters(bytes: Uint8Array, md20: number, textureFd
 		return sum / n;
 	};
 	const f32 = (o: number) => view.getFloat32(o, true);
+	const packedGravity = (track: number) => {
+		const [x, y, z] = [0, 1, 2].map((axis) => trackAverage(track, 4, (a) => unpackGravity(view, a)[axis], 0));
+		return { gravity: -z, drift: x || y ? [x, y] as [number, number] : undefined };
+	};
 
 	/** An FBlock: uint16 times (0-32767 over the life) and values of `stride` components. */
 	const lifeKeys = (o: number, stride: number, size: number, read: (o: number) => number, divide = 1): LifeKeys => {
@@ -117,6 +191,22 @@ export function parseParticleEmitters(bytes: Uint8Array, md20: number, textureFd
 	};
 
 	const out: ParticleEmitter[] = [];
+	const zSources = extendedZSources(bytes);
+	/** The layers past the first: texture indices of 5 bits each, scales of int8/32 at 0x2c, drifts past the old struct. */
+	const readLayers = (o: number, flags: number, field: number): ParticleLayers | undefined => {
+		const textures: [number, number] = [textureFdids[(field >> 5) & 0x1f] ?? 0, textureFdids[(field >> 10) & 0x1f] ?? 0];
+		if (!textures[0] || !textures[1]) return undefined;
+		const four = (at: number) => [0, 2, 4, 6].map((k) => fixed69(view.getUint16(o + at + k, true))) as [number, number, number, number];
+		return {
+			textures,
+			scale: [view.getUint8(o + 0x2c) / 32, view.getUint8(o + 0x2d) / 32],
+			drift: four(0x1dc),
+			driftRange: four(0x1e4),
+			threeColors: !!(flags & MULTI_THREE_COLORS),
+			colorGain: flags & MULTI_THREE_COLORS ? 4 : 2,
+			alphaGain: flags & MULTI_MODX4 ? 4 : 2,
+		};
+	};
 	for (let i = 0; i < count; i++) {
 		const o = md20 + offset + i * EMITTER_SIZE;
 		const flags = view.getUint32(o + 4, true);
@@ -145,18 +235,24 @@ export function parseParticleEmitters(bytes: Uint8Array, md20: number, textureFd
 			speedVary: track(1),
 			verticalRange: track(2),
 			horizontalRange: track(3),
-			gravity: track(4),
+			// Gravity pulls down when positive; a packed one is the acceleration itself.
+			...(flags & COMPRESSED_GRAVITY ? packedGravity(o + 0x34 + 4 * TRACK_SIZE) : { gravity: track(4) }),
 			life: Math.max(0.05, track(5, 1)),
 			lifeVary: f32(o + 0xac),
 			rate,
 			areaLength: trackAverage(o + 0xc8, 4, f32, 0),
 			areaWidth: trackAverage(o + 0xdc, 4, f32, 0),
-			zSource: trackAverage(o + 0xf0, 4, f32, 0),
+			zSource: zSources?.[i] ?? trackAverage(o + 0xf0, 4, f32, 0),
 			color: lifeKeys(o + 0x104, 3, 12, f32, 255),
 			alpha: lifeKeys(o + 0x114, 1, 2, (a) => view.getInt16(a, true), 32767),
-			scale: lifeKeys(o + 0x124, 1, 8, f32),
+			// A particle's half width and half height over its life.
+			scale: lifeKeys(o + 0x124, 2, 8, f32),
 			scaleVary: f32(o + 0x134),
+			// The height's own spread, where the flag says the two vary apart; otherwise one draw sizes both.
+			...(flags & SEPARATE_SIZE_VARY && { scaleVaryY: f32(o + 0x138) }),
 			cell: lifeKeys(o + 0x13c, 1, 2, (a) => view.getUint16(a, true)),
+			...(flags & TAIL_STYLE && !(flags & HEAD_STYLE) && { tail: f32(o + 0x15c) }),
+			...(flags & MULTI_TEXTURE && { layers: readLayers(o, flags, rawTexture) }),
 			randomCell: !!(flags & RANDOM_TEXTURE_CELL),
 			drag: f32(o + 0x174),
 			baseSpin: f32(o + 0x178),
