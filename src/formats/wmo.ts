@@ -25,6 +25,10 @@ export const WMO_TERRAIN_LAYER_SCALE = -0.24;
  */
 export const WMO_SHADER_PARALLAX = 22;
 
+/** The material shaders whose alpha is the first texture's; the client's uber shader gives all the others 1. */
+const WMO_SHADERS_WITH_ALPHA = new Set([0, 6, 8, 9, 15, 16, 18, 19, 20, 21, 24]);
+export const wmoShaderTakesAlpha = (shader: number): boolean => WMO_SHADERS_WITH_ALPHA.has(shader);
+
 /** Group flag: it has the second vertex colours (MOCV), whose alpha alone counts. */
 const WMO_GROUP_HAS_SECOND_COLORS = 0x1000000;
 

@@ -6,7 +6,7 @@ import { addedSecondTexture, Blend, environmentLayer, multipliedSecondTexture, r
 import { ANIM, attachmentPoints, billboardBones, externalSequences, m2Skeleton, sequenceAnimation, skelSkeleton, skinVertex, standAnimation, standPose, type AnimationClip, type AttachmentPoint, type BoneAnimation, type Skeleton } from '../formats/m2Pose';
 import { parseParticleEmitters, type ParticleEmitter } from '../formats/m2Particles';
 import {
-	parseWmoGroup, parseWmoRoot, WMO_GROUP_INTERIOR, WMO_LIQUID_CELL, type WmoGroup, visibleWmoGroups, WMO_MATERIAL_TWO_SIDED, WMO_MATERIAL_UNFOGGED, WMO_MATERIAL_UNLIT, WMO_SHADER_DIFFUSE_EMISSIVE, wmoGlowStrength, WMO_SHADER_TWO_LAYER_DIFFUSE, WMO_SHADER_TWO_LAYER_DIFFUSE_OPAQUE, wmoLayerAlpha, WMO_SHADER_ENV, WMO_SHADER_ENV_METAL, WMO_SHADER_TWO_LAYER_ENV_METAL, WMO_SHADER_TWO_LAYER_TERRAIN, WMO_SHADER_PARALLAX, WMO_TERRAIN_LAYER_SCALE,
+	parseWmoGroup, parseWmoRoot, WMO_GROUP_INTERIOR, WMO_LIQUID_CELL, type WmoGroup, visibleWmoGroups, WMO_MATERIAL_TWO_SIDED, WMO_MATERIAL_UNFOGGED, WMO_MATERIAL_UNLIT, WMO_SHADER_DIFFUSE_EMISSIVE, wmoGlowStrength, WMO_SHADER_TWO_LAYER_DIFFUSE, WMO_SHADER_TWO_LAYER_DIFFUSE_OPAQUE, wmoLayerAlpha, WMO_SHADER_ENV, WMO_SHADER_ENV_METAL, WMO_SHADER_TWO_LAYER_ENV_METAL, WMO_SHADER_TWO_LAYER_TERRAIN, WMO_SHADER_PARALLAX, wmoShaderTakesAlpha, WMO_TERRAIN_LAYER_SCALE,
 } from '../formats/wmo';
 import type { LiquidKind } from '../formats/mh2o';
 import { TILE_SIZE } from '../formats/adt';
@@ -683,7 +683,9 @@ export async function loadM2(storage: CascStorage, fdid: number, options: M2Opti
  * A building material's blend mode is the client's own (EGxBlend: 3 Add, 4 Mod, 5 Mod2x), where a model's numbers
  * (Blend) have NoAlphaAdd at 3 and so run one behind from there.
  */
-export function wmoBlend(mode: number): number {
+export function wmoBlend(mode: number, shader = 0): number {
+	// With an alpha of 1 (wmoShaderTakesAlpha), cut out or blended by alpha is the same as opaque.
+	if ((mode === Blend.AlphaKey || mode === Blend.Alpha) && !wmoShaderTakesAlpha(shader)) return Blend.Opaque;
 	return [Blend.Opaque, Blend.AlphaKey, Blend.Alpha, Blend.Add, Blend.Mod, Blend.Mod2x][mode] ?? mode;
 }
 
@@ -832,7 +834,7 @@ export async function loadWmo(storage: CascStorage, fdid: number, kindOf: (type:
 				shine: m && !root.namedTextures && m.texture && m.texture2 && (m.shader === WMO_SHADER_ENV || m.shader === WMO_SHADER_ENV_METAL)
 					? { texture: m.texture2, tinted: m.shader === WMO_SHADER_ENV_METAL ? true : undefined }
 					: undefined,
-				blend: wmoBlend(m?.blend ?? 0),
+				blend: wmoBlend(m?.blend ?? 0, m?.shader),
 				twoSided: !!(m && m.flags & WMO_MATERIAL_TWO_SIDED),
 				unlit: !!(m && m.flags & WMO_MATERIAL_UNLIT),
 				unfogged: !!(m && m.flags & WMO_MATERIAL_UNFOGGED),
