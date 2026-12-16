@@ -11,7 +11,9 @@ test('a batch adds its second texture, and how, by the entry of the game\'s shad
 	// The same added as a reflection (entries 1, 2, 4, 7, 11 and 13 of the sphere map; 13 weighted).
 	for (const entry of [0x8001, 0x8004]) expect(addedSecondTexture(entry, 2)).toEqual({ weighted: false, environment: true, hiddenByFirst: false, blend: Blend.Add });
 	// The _Alpha ones (2, 7, 11) hide the shine where the first texture is opaque.
-	for (const entry of [0x8002, 0x8007, 0x800b]) expect(addedSecondTexture(entry, 2)).toEqual({ weighted: false, environment: true, hiddenByFirst: true, blend: Blend.Add });
+	for (const entry of [0x8002, 0x8007]) expect(addedSecondTexture(entry, 2)).toEqual({ weighted: false, environment: true, hiddenByFirst: true, blend: Blend.Add });
+	// Mod_Add_Alpha (11) adds the second whole, not by its alpha.
+	expect(addedSecondTexture(0x800b, 2)).toEqual({ weighted: false, environment: true, hiddenByFirst: true, blend: Blend.Add, whole: true });
 	expect(addedSecondTexture(0x800d, 2)).toEqual({ weighted: true, environment: true, hiddenByFirst: false, blend: Blend.Add });
 	// On the second coordinates (15), another shader, and one texture.
 	for (const entry of [0x800f, 0x8003, 0x8008]) expect(addedSecondTexture(entry, 2)).toBeNull();
@@ -25,15 +27,16 @@ test('a batch of the older kind of shader adds its second texture when its bits 
 	// Opaque_AddAlpha (3 and 7).
 	expect(addedSecondTexture(7, 2)).toEqual({ weighted: false, environment: false, hiddenByFirst: false, blend: Blend.Add });
 	expect(addedSecondTexture(3, 2)).toEqual({ weighted: false, environment: false, hiddenByFirst: false, blend: Blend.Add });
-	// Mod_Add (0x13) and Mod_AddNA (0x17), which this adds by the alpha too.
-	expect(addedSecondTexture(0x13, 2)).toEqual({ weighted: false, environment: false, hiddenByFirst: false, blend: Blend.Add });
-	expect(addedSecondTexture(0x17, 2)).toEqual({ weighted: false, environment: false, hiddenByFirst: false, blend: Blend.Add });
+	// Mod_Add (0x13) and Mod_AddNA (0x17), which add the second whole.
+	expect(addedSecondTexture(0x13, 2)).toEqual({ weighted: false, environment: false, hiddenByFirst: false, blend: Blend.Add, whole: true });
+	expect(addedSecondTexture(0x17, 2)).toEqual({ weighted: false, environment: false, hiddenByFirst: false, blend: Blend.Add, whole: true });
 	// The same as a reflection (0x8: 15 and 31).
 	expect(addedSecondTexture(15, 2)).toEqual({ weighted: false, environment: true, hiddenByFirst: false, blend: Blend.Add });
-	expect(addedSecondTexture(31, 2)).toEqual({ weighted: false, environment: true, hiddenByFirst: false, blend: Blend.Add });
+	expect(addedSecondTexture(31, 2)).toEqual({ weighted: false, environment: true, hiddenByFirst: false, blend: Blend.Add, whole: true });
 	// On the second coordinates (0x4000), the first texture as a reflection (0x80), modulated rather than added, one texture.
 	// On the second coordinates: Opaque_AddAlpha (0x4007) and Mod_AddNA (0x4017) over Diffuse_T1_T2.
-	for (const id of [0x4007, 0x4017]) expect(addedSecondTexture(id, 2)).toEqual({ weighted: false, environment: false, hiddenByFirst: false, blend: Blend.Add, secondCoordinates: true });
+	expect(addedSecondTexture(0x4007, 2)).toEqual({ weighted: false, environment: false, hiddenByFirst: false, blend: Blend.Add, secondCoordinates: true });
+	expect(addedSecondTexture(0x4017, 2)).toEqual({ weighted: false, environment: false, hiddenByFirst: false, blend: Blend.Add, secondCoordinates: true, whole: true });
 	for (const id of [0x4014, 0x93, 0x1e, 1, 0x11]) expect(addedSecondTexture(id, 2)).toBeNull();
 	expect(addedSecondTexture(7, 1)).toBeNull();
 });

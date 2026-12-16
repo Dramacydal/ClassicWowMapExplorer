@@ -22,6 +22,8 @@ export interface AddedTexture {
 	hiddenByFirst: boolean;
 	/** How it is drawn over the first: Add, or Mod and Mod2x, which shade the first by it (the metal of a doorknob, the shine of an armour plate). */
 	blend: typeof Blend.Add | typeof Blend.Mod | typeof Blend.Mod2x;
+	/** Added whole, not by its alpha. */
+	whole?: true;
 }
 
 /** The entries of the game's shader table (https://wowdev.wiki/M2/.skin) that lay the second texture over the first, as a glow, a shine or a shading. */
@@ -34,12 +36,12 @@ const ADDING_ENTRIES: Record<number, AddedTexture> = {
 	14: { weighted: true, environment: false, hiddenByFirst: false, blend: Blend.Add },
 	// The same adds on the sphere map (VS_Diffuse_T1_Env): Opaque_AddAlpha, Opaque_AddAlpha_Alpha, Mod_AddAlpha,
 	// Mod_AddAlpha_Alpha, Mod_Add_Alpha and Mod_AddAlpha_Wgt. The _Alpha ones hide the sheen where the first
-	// texture is opaque, and Mod_Add_Alpha adds the second whole rather than by its alpha, which this does too.
+	// texture is opaque, and Mod_Add_Alpha adds the second whole rather than by its alpha.
 	1: { weighted: false, environment: true, hiddenByFirst: false, blend: Blend.Add },
 	2: { weighted: false, environment: true, hiddenByFirst: true, blend: Blend.Add },
 	4: { weighted: false, environment: true, hiddenByFirst: false, blend: Blend.Add },
 	7: { weighted: false, environment: true, hiddenByFirst: true, blend: Blend.Add },
-	11: { weighted: false, environment: true, hiddenByFirst: true, blend: Blend.Add },
+	11: { weighted: false, environment: true, hiddenByFirst: true, blend: Blend.Add, whole: true },
 	13: { weighted: true, environment: true, hiddenByFirst: false, blend: Blend.Add },
 	// Opaque_Mod2xNA_Alpha and Opaque_ModNA_Alpha: not added but shading the first texture, where it is see-through
 	// (the first texture's alpha says how much of it is metal): by the second doubled, or by the second.
@@ -66,6 +68,8 @@ export function addedSecondTexture(shaderId: number, textureCount: number): Adde
 	const environment = !!(shaderId & 0x8);
 	return {
 		weighted: false, environment, hiddenByFirst: false, blend: Blend.Add,
+		// The Mod family's adds take the second whole, Opaque_AddAlpha by its alpha (the client's combiners_uber).
+		...(shaderId & 0x70 && { whole: true as const }),
 		...(!environment && shaderId & 0x4000 && { secondCoordinates: true as const }),
 	};
 }
@@ -117,6 +121,8 @@ function combiner(shaderId: number): MultipliedTexture | null {
 	if (!(shaderId & 0x70)) {
 		// 6 is Opaque_Mod2xNA; 1, 2 and 5 are Opaque_Mod.
 		if (how === 6) return { double: true, alpha: 'none' };
+		// Opaque_Mod2x doubles the second's alpha too.
+		if (how === 4) return { double: true, alpha: 'second' };
 		// 0 is Opaque_Opaque; an id of 0 whole is the 3.x files', which name no shader.
 		if (how === 0) return shaderId ? { double: false, alpha: 'none' } : null;
 		return how === 1 || how === 2 || how === 5 ? { double: false, alpha: 'second' } : null;

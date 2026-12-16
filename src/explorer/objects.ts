@@ -90,6 +90,8 @@ export interface ModelMaterial {
 	 * under the surface and the mask. Their coordinates are ModelData.uvs2 and uvs3.
 	 */
 	parallax?: [number, number, number, number, number];
+	/** An added layer that takes its texture's colour whole, whatever its alpha. */
+	addWhole?: true;
 	/** Never drawn: a building's collision-only triangles, there to be walked on and bumped into. */
 	collision?: true;
 	/** Buildings: the TerrainType it's made of, for what footsteps on it sound like (0 none). */
@@ -544,6 +546,7 @@ function dressM2(prepared: PreparedM2, options: M2Options) {
 					uvScroll: m2.uvScroll[b.uvAnimationIndex + (added.environment ? 0 : 1)] ?? undefined,
 					tint,
 					environment: added.environment || undefined,
+					addWhole: added.whole,
 					secondUv: added.secondCoordinates,
 					maskTexture: added.hiddenByFirst && texture && texture.type === 0 ? texture.fdid : undefined,
 				},

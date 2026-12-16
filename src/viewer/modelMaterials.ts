@@ -90,6 +90,7 @@ export function createModelMaterial(m: ModelMaterial, texture: THREE.Texture | n
 			material.blendDst = m.blend === Blend.Mod2x ? THREE.SrcColorFactor : THREE.ZeroFactor;
 			break;
 	}
+	if (m.addWhole) applyWholeTexture(material);
 	if (m.secondUv) applySecondCoordinates(material);
 	if (parallax?.every(Boolean)) applyParallax(material, parallax as THREE.Texture[]);
 	else if (multiply && third && m.envMetal) applyEnvMetal(material, multiply, third);
@@ -100,6 +101,17 @@ export function createModelMaterial(m: ModelMaterial, texture: THREE.Texture | n
 	if (material.transparent || m.unlit) setNoShadow(material);
 	if (material instanceof THREE.MeshLambertMaterial) applyTerrainShadow(material);
 	return material;
+}
+
+/** Leaves the texture's alpha out, so an added layer goes by its colour, the material's opacity and any mask alone. */
+function applyWholeTexture(material: THREE.MeshLambertMaterial | THREE.MeshBasicMaterial): void {
+	const previous = material.onBeforeCompile;
+	const previousKey = material.customProgramCacheKey.bind(material);
+	material.onBeforeCompile = (shader, renderer) => {
+		previous.call(material, shader, renderer);
+		shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', '#ifdef USE_MAP\n\tdiffuseColor.rgb *= texture2D(map, vMapUv).rgb;\n#endif');
+	};
+	material.customProgramCacheKey = () => `${previousKey()}-whole`;
 }
 
 /** Fog for a colour that is added whole (BlendAdd): only as much of the fog's own colour as the surface covers. */
