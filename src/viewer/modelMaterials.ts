@@ -133,7 +133,7 @@ const EDGE_FADE = /* glsl */ `
 	}
 `;
 // The second texture's coordinates on a sphere map of the view, as in ENVIRONMENT_UV: the client's formula (its combiners_uber shaders, in a view space looking along +z).
-// Buildings keep the mirrored one: their shader hasn't been read.
+// A building's two-layer metal keeps the mirrored one: which of the client's two forms it takes isn't known.
 const SECOND_REFLECTION = /* glsl */ `
 	{
 		${VIEW_NORMAL}
@@ -253,7 +253,7 @@ function applyShine(material: THREE.MeshLambertMaterial | THREE.MeshBasicMateria
 		shader.uniforms.uSecond = { value: reflection };
 		shader.vertexShader = shader.vertexShader
 			.replace('#include <common>', '#include <common>\nvarying vec2 vUvSecond;')
-			.replace('#include <project_vertex>', `#include <project_vertex>\n${BUILDING_REFLECTION}`);
+			.replace('#include <project_vertex>', `#include <project_vertex>\n${RAW_REFLECTION}`);
 		shader.fragmentShader = shader.fragmentShader
 			.replace('#include <common>', '#include <common>\nvarying vec2 vUvSecond;\nuniform sampler2D uSecond;')
 			.replace('#include <opaque_fragment>', `{
@@ -295,6 +295,15 @@ function applyEnvMetal(material: THREE.MeshLambertMaterial | THREE.MeshBasicMate
 	};
 	material.customProgramCacheKey = () => `${previousKey()}-envmetal`;
 }
+
+// MapObjEnv and MapObjEnvMetal take the reflected view's x and y as they are (the vertex shader
+// MapObjDiffuse_T1_Refl; the client's uber vertex shader has this form), the texture repeating.
+const RAW_REFLECTION = /* glsl */ `
+	{
+		${VIEW_NORMAL}
+		vUvSecond = reflect(normalize(mvPosition.xyz), viewNormal).xy;
+	}
+`;
 
 /**
  * MapObjParallax, as the client's uber shader (its case 22) has it: the layers lie a quarter and a half of a texture's
