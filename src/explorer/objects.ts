@@ -67,10 +67,12 @@ export interface ModelMaterial {
 	multiplyEnvironment?: true;
 	/** The texture lies on the model's second coordinates (ModelData.uvs2): a layer added there. */
 	secondUv?: true;
+	/** The `multiply` texture covers the first by its alpha instead (Opaque_Alpha). */
+	multiplyOver?: true;
 	/** The `multiply` texture lies on the first coordinates, as the first does. */
 	multiplyFirstUv?: true;
 	/** Layers by an entry of the game's shader table (see reflectedEntry): the second texture, a reflection, and the third (file IDs). */
-	reflected?: { entry: 3 | 8 | 9 | 20; second: number; third?: number; weight: number; scroll?: [number, number] };
+	reflected?: { entry: 3 | 8 | 9 | 17 | 20; second: number; third?: number; weight: number; scroll?: [number, number] };
 	/** Buildings: a reflection (a file ID, as a sphere map of the view) added by the first texture's alpha, tinted by the first where `tinted`. */
 	shine?: { texture: number; tinted?: true };
 	/** Buildings: a second layer and a reflection (file IDs) by ModelData.layerWeights, see WMO_SHADER_TWO_LAYER_ENV_METAL. */
@@ -519,6 +521,7 @@ function dressM2(prepared: PreparedM2, options: M2Options) {
 		// An id of 0 names Opaque_Opaque too, but not in the 3.x files (version 264), which name no shader.
 		const multiplied: MultipliedTexture | null = multipliedSecondTexture(b.shaderId, b.textureCount)
 			?? (b.shaderId === 0 && b.textureCount === 2 && m2.version > 264 ? { double: false, alpha: 'none', firstCoordinates: true } : null);
+		const added = addedSecondTexture(b.shaderId, b.textureCount);
 		const entry = reflectedEntry(b.shaderId, b.textureCount);
 		const third = m2.textures[m2.textureCombos[b.textureComboIndex + 2] ?? -1];
 		const reflected = entry && texture?.type === 0 && second?.type === 0 && (entry === 8 || third?.type === 0) ? {
@@ -546,7 +549,7 @@ function dressM2(prepared: PreparedM2, options: M2Options) {
 				// As the scrolls below: a reflected layer takes none.
 				moving: moving(environmentLayer(b, m2.coordCombos) || multiplied?.firstReflected ? -1 : 0, multiplied && !multiplied.environment && second?.type === 0 ? 1 : -1, reflected && reflected.entry !== 8 ? 2 : -1),
 				uvScroll: m2.uvScroll[b.uvAnimationIndex] ?? undefined,
-				environment: environmentLayer(b, m2.coordCombos) || multiplied?.firstReflected || undefined,
+				environment: environmentLayer(b, m2.coordCombos) || multiplied?.firstReflected || (added?.environment && !(b.shaderId & 0x8000) && b.shaderId & 0x80) || undefined,
 				reflected,
 				multiply: multiplied && texture?.type === 0 && second?.type === 0 ? second.fdid : undefined,
 				multiply2x: multiplied?.double && texture?.type === 0 && second?.type === 0 ? true : undefined,
@@ -554,6 +557,7 @@ function dressM2(prepared: PreparedM2, options: M2Options) {
 				multiplyEdgeFade: multiplied?.edgeFade && texture?.type === 0 && second?.type === 0 ? true : undefined,
 				// The second texture's transform is the one after the first's.
 				multiplyEnvironment: multiplied?.environment && texture?.type === 0 && second?.type === 0 ? true : undefined,
+				multiplyOver: multiplied?.over && texture?.type === 0 && second?.type === 0 ? true : undefined,
 				multiplyFirstUv: multiplied?.firstCoordinates && texture?.type === 0 && second?.type === 0 ? true : undefined,
 				multiplyScroll: multiplied && !multiplied.environment ? m2.uvScroll[b.uvAnimationIndex + 1] ?? undefined : undefined,
 			},
@@ -562,7 +566,6 @@ function dressM2(prepared: PreparedM2, options: M2Options) {
 		// cap, the shine of a banner): drawn as the 3.x clients have it, a batch of its own over the first, unlit, added.
 		const glow = second;
 		const weighted = weigh(b.transparencyIndex + 1);
-		const added = addedSecondTexture(b.shaderId, b.textureCount);
 		if (added && glow && glow.type === 0) {
 			// The batch just made is the first layer; cut out or blended, its alpha is the two textures' together.
 			if (added.alphaSum && material.blend !== Blend.Opaque) batches[batches.length - 1].material.alphaSum = { texture: glow.fdid, byColour: added.alphaSum === 'byColour' || undefined };

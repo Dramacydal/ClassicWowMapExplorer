@@ -18,7 +18,8 @@ test('a batch adds its second texture, and how, by the entry of the game\'s shad
 	expect(addedSecondTexture(0x800b, 2)).toEqual({ weighted: false, environment: true, hiddenByFirst: true, blend: Blend.Add, whole: true, alphaSum: 'plain' });
 	expect(addedSecondTexture(0x800d, 2)).toEqual({ weighted: true, environment: true, hiddenByFirst: false, blend: Blend.Add });
 	// On the second coordinates (15), another shader, and one texture.
-	for (const entry of [0x800f, 0x8003, 0x8008]) expect(addedSecondTexture(entry, 2)).toBeNull();
+	for (const entry of [0x8003, 0x8008]) expect(addedSecondTexture(entry, 2)).toBeNull();
+	expect(addedSecondTexture(0x800f, 2)).toEqual({ weighted: true, environment: false, hiddenByFirst: false, blend: Blend.Add, secondCoordinates: true });
 	// Opaque_Mod2xNA_Alpha and Opaque_ModNA_Alpha shade the first texture rather than add to it.
 	expect(addedSecondTexture(0x8000, 2)).toEqual({ weighted: false, environment: true, hiddenByFirst: true, blend: Blend.Mod2x });
 	expect(addedSecondTexture(0x800c, 2)).toEqual({ weighted: false, environment: true, hiddenByFirst: true, blend: Blend.Mod });
@@ -96,6 +97,10 @@ test('a batch multiplies its second texture in on the second coordinates by the 
 	// Three textures of the bit form multiply their first two, the glass of Dalaran's greenhouse (0x401c).
 	expect(multipliedSecondTexture(0x401c, 3)).toEqual({ double: true, alpha: 'both', environment: true });
 	expect(multipliedSecondTexture(0x8015, 3)).toBeNull();
+	// Diffuse_Env_Env: both reflected.
+	expect(multipliedSecondTexture(0x99, 2)).toEqual({ double: false, alpha: 'both', firstReflected: true, environment: true });
+	// Opaque_Alpha (entry 23): the second over the first.
+	expect(multipliedSecondTexture(0x8017, 2)).toEqual({ double: false, alpha: 'none', firstCoordinates: true, over: true });
 	// Diffuse_Env_T1, the first texture the reflection (0x94), and Opaque_Opaque (0x4000).
 	expect(multipliedSecondTexture(0x94, 2)).toEqual({ double: true, alpha: 'both', firstReflected: true, firstCoordinates: true });
 	expect(multipliedSecondTexture(0x4000, 2)).toEqual({ double: false, alpha: 'none' });
@@ -103,7 +108,7 @@ test('a batch multiplies its second texture in on the second coordinates by the 
 	expect(multipliedSecondTexture(0x18, 2)).toEqual({ double: false, alpha: 'first', environment: true });
 	expect(multipliedSecondTexture(0xe, 2)).toEqual({ double: true, alpha: 'none', environment: true });
 	expect(multipliedSecondTexture(0x9, 2)).toEqual({ double: false, alpha: 'second', environment: true });
-	for (const id of [0x0, 0x13, 0x4013, 0x17, 0x4017, 0x99, 0x1b, 0x8005, 0x4007, 0x7]) expect(multipliedSecondTexture(id, 2)).toBeNull();
+	for (const id of [0x0, 0x13, 0x4013, 0x17, 0x4017, 0x1b, 0x8005, 0x4007, 0x7]) expect(multipliedSecondTexture(id, 2)).toBeNull();
 });
 
 test('the entries 3, 8, 9 and 20 of the game\'s table weigh a reflection and a third texture by the textures\' alphas', () => {

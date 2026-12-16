@@ -243,7 +243,8 @@ function applySecondLayer(material: THREE.MeshLambertMaterial | THREE.MeshBasicM
 	const previousKey = material.customProgramCacheKey.bind(material);
 	// The product's alpha, the first's alone, the second's alone, or the material's own when neither texture's counts.
 	const taken = { both: 'diffuseColor.a * second.a', first: 'diffuseColor.a', second: 'opacity * second.a', none: 'opacity' }[alpha];
-	const combined = `{\n\t\tvec4 second = texture2D(uSecond, vUvSecond);\n\t\tdiffuseColor = vec4(diffuseColor.rgb * second.rgb, ${taken});\n\t}`;
+	const colour = m.multiplyOver ? 'mix(diffuseColor.rgb, second.rgb, second.a)' : 'diffuseColor.rgb * second.rgb';
+	const combined = `{\n\t\tvec4 second = texture2D(uSecond, vUvSecond);\n\t\tdiffuseColor = vec4(${colour}, ${taken});\n\t}`;
 	material.onBeforeCompile = (shader, renderer) => {
 		previous.call(material, shader, renderer);
 		Object.assign(shader.uniforms, { uSecond: { value: texture }, uSecondScroll: { value: new THREE.Vector2(...scroll) }, uSecondTime: liquidTime });
@@ -263,7 +264,7 @@ function applySecondLayer(material: THREE.MeshLambertMaterial | THREE.MeshBasicM
 			.replace('#include <common>', '#include <common>\nvarying vec2 vUvSecond;\nuniform sampler2D uSecond;')
 			.replace('#include <map_fragment>', `#include <map_fragment>\n\t${combined}${doubled}`);
 	};
-	material.customProgramCacheKey = () => `${previousKey()}-second${double ? '-2x' : ''}-${alpha}${fade ? '-fade' : ''}${m.multiplyEnvironment ? '-env' : ''}${m.multiplyFirstUv ? '-uv1' : ''}`;
+	material.customProgramCacheKey = () => `${previousKey()}-second${double ? '-2x' : ''}-${alpha}${fade ? '-fade' : ''}${m.multiplyEnvironment ? '-env' : ''}${m.multiplyFirstUv ? '-uv1' : ''}${m.multiplyOver ? '-over' : ''}`;
 }
 
 /** Lays a material's texture on the model's second texture coordinates (the 'uvSecond' attribute). */
@@ -273,9 +274,14 @@ function applySecondCoordinates(material: THREE.MeshLambertMaterial | THREE.Mesh
 	material.onBeforeCompile = (shader, renderer) => {
 		previous.call(material, shader, renderer);
 		shader.vertexShader = shader.vertexShader
-			.replace('#include <common>', '#include <common>\nattribute vec2 uvSecond;')
+			.replace('#include <common>', '#include <common>\nattribute vec2 uvSecond;\nvarying vec2 vSecondSet;')
 			// What scrolls the layer has moved vMapUv from the first coordinates by now.
-			.replace('#include <uv_vertex>', '#include <uv_vertex>\n\tvMapUv += uvSecond - uv;');
+			.replace('#include <uv_vertex>', '#include <uv_vertex>\n\tvMapUv += uvSecond - uv;\n\tvSecondSet = uvSecond;');
+		// A triangle with no second coordinates (all at 0, 0) has no layer: it could only show one texel whole, flat, and
+		// flashing as the layer scrolls (the embers of a burning glaive thrower). Not read from the client.
+		shader.fragmentShader = shader.fragmentShader
+			.replace('#include <common>', '#include <common>\nvarying vec2 vSecondSet;')
+			.replace('#include <map_fragment>', 'if (vSecondSet == vec2(0.0)) discard;\n\t#include <map_fragment>');
 	};
 	material.customProgramCacheKey = () => `${previousKey()}-uv2`;
 }
@@ -286,6 +292,7 @@ const REFLECTED_COLOUR: Record<NonNullable<ModelMaterial['reflected']>['entry'],
 	3: 'mix(first.rgb * second.rgb / 0.2140411, first.rgb, first.a)',
 	8: 'mix(mix(first.rgb, second.rgb, second.a), first.rgb, first.a)',
 	9: 'mix(first.rgb * second.rgb / 0.2140411, thirdTexel.rgb, thirdTexel.a)',
+	17: 'mix(first.rgb * second.rgb / 0.2140411, first.rgb, first.a) * (1.0 - clamp(thirdTexel.a * uThirdWeight, 0.0, 1.0))',
 	20: 'mix(mix(first.rgb * second.rgb / 0.2140411, thirdTexel.rgb, thirdTexel.a), first.rgb, first.a)',
 };
 
@@ -311,6 +318,8 @@ function applyReflectedLayers(material: THREE.MeshLambertMaterial | THREE.MeshBa
 		shader.fragmentShader = shader.fragmentShader
 			.replace('#include <common>', '#include <common>\nvarying vec2 vUvSecond;\nvarying vec2 vUvThird;\nuniform sampler2D uSecond;\nuniform sampler2D uThird;\nuniform float uThirdWeight;')
 			.replace('#include <map_fragment>', `vec4 first = texture2D(map, vMapUv);\n\tvec4 second = texture2D(uSecond, vUvSecond);${thirdTexel}\n\tdiffuseColor.rgb *= ${REFLECTED_COLOUR[entry]};`);
+		// Entry 17 gives the third its share of the surface unlit, what's left of the layers lit.
+		if (entry === 17) shader.fragmentShader = shader.fragmentShader.replace('#include <opaque_fragment>', 'outgoingLight += thirdTexel.rgb * clamp(thirdTexel.a * uThirdWeight, 0.0, 1.0);\n\t#include <opaque_fragment>');
 		if (entry === 3) shader.fragmentShader = shader.fragmentShader.replace('#include <opaque_fragment>', 'outgoingLight += thirdTexel.rgb * thirdTexel.a * uThirdWeight;\n\t#include <opaque_fragment>');
 	};
 	material.customProgramCacheKey = () => `${previousKey()}-reflected-${entry}`;

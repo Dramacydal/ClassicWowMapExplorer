@@ -36,6 +36,8 @@ const ADDING_ENTRIES: Record<number, AddedTexture> = {
 	// Combiners_Opaque_AddAlpha_Wgt and Combiners_Mod_AddAlpha_Wgt.
 	10: { weighted: true, environment: false, hiddenByFirst: false, blend: Blend.Add },
 	14: { weighted: true, environment: false, hiddenByFirst: false, blend: Blend.Add },
+	// Opaque_AddAlpha_Wgt on the second coordinates.
+	15: { weighted: true, environment: false, hiddenByFirst: false, blend: Blend.Add, secondCoordinates: true },
 	// The same adds on the sphere map (VS_Diffuse_T1_Env): Opaque_AddAlpha, Opaque_AddAlpha_Alpha, Mod_AddAlpha,
 	// Mod_AddAlpha_Alpha, Mod_Add_Alpha and Mod_AddAlpha_Wgt. The _Alpha ones hide the sheen where the first
 	// texture is opaque, and Mod_Add_Alpha adds the second whole rather than by its alpha.
@@ -63,7 +65,8 @@ const ADDING_ENTRIES: Record<number, AddedTexture> = {
 export function addedSecondTexture(shaderId: number, textureCount: number): AddedTexture | null {
 	if (textureCount !== 2) return null;
 	if (shaderId & 0x8000) return ADDING_ENTRIES[shaderId & 0x7fff] ?? null;
-	if (shaderId & 0x80) return null;
+	// A reflected first texture with a second on the coordinates isn't drawn; two reflections are.
+	if (shaderId & 0x80 && !(shaderId & 0x8)) return null;
 	const how = shaderId & 7;
 	if (how !== 3 && how !== 7) return null;
 	// Combiners_Opaque_AddAlpha, or Combiners_Mod_Add and Combiners_Mod_AddNA.
@@ -93,6 +96,8 @@ export interface MultipliedTexture {
 	firstReflected?: true;
 	/** The second texture lies on the model's first coordinates (Diffuse_T1_T1 and Env_T1). */
 	firstCoordinates?: true;
+	/** Not a product: the second covers the first by its alpha. */
+	over?: true;
 }
 
 /**
@@ -107,12 +112,14 @@ export function multipliedSecondTexture(shaderId: number, textureCount: number):
 	// The entries 21, Mod_Mod, and 33, Mod_Mod2x, of the game's table, both over Diffuse_EdgeFade_T1_T2.
 	if (shaderId & 0x8000) {
 		const entry = shaderId & 0x7fff;
+		// Opaque_Alpha over Diffuse_T1_T1: the second laid over the first by its own alpha.
+		if (entry === 23) return { double: false, alpha: 'none', firstCoordinates: true, over: true };
 		return entry === 21 || entry === 33 ? { double: entry === 33, alpha: 'both', edgeFade: true } : null;
 	}
 	const combined = combiner(shaderId);
 	if (!combined) return null;
-	// Diffuse_Env_T1: the first texture is the reflection, the second on the first coordinates. Both reflected isn't drawn.
-	if (shaderId & 0x80) return shaderId & 0x8 ? null : { ...combined, firstReflected: true, firstCoordinates: true };
+	// Diffuse_Env_T1: the first texture is the reflection, the second on the first coordinates; Env_Env: both are.
+	if (shaderId & 0x80) return shaderId & 0x8 ? { ...combined, firstReflected: true, environment: true } : { ...combined, firstReflected: true, firstCoordinates: true };
 	if (shaderId & 0x8) return { ...combined, environment: true };
 	return shaderId & 0x4000 ? combined : { ...combined, firstCoordinates: true };
 }
@@ -139,15 +146,16 @@ function combiner(shaderId: number): MultipliedTexture | null {
 /**
  * The entries of the game's shader table that lay the second texture on the model as a reflection and weigh the layers
  * by the textures' alphas, taking none as the batch's own: 3 (Opaque_Mod2xNA_Alpha_Add), 8 (Opaque_Alpha_Alpha),
- * 9 (Opaque_Mod2xNA_Alpha_3s) and 20 (Opaque_Mod2xNA_Alpha_Alpha): luggage, crates and tents.
+ * 9 (Opaque_Mod2xNA_Alpha_3s), 17 (Opaque_Mod2xNA_Alpha_UnshAlpha) and 20 (Opaque_Mod2xNA_Alpha_Alpha): luggage,
+ * crates and tents.
  */
-export type ReflectedEntry = 3 | 8 | 9 | 20;
+export type ReflectedEntry = 3 | 8 | 9 | 17 | 20;
 
 export function reflectedEntry(shaderId: number, textureCount: number): ReflectedEntry | null {
 	if (!(shaderId & 0x8000)) return null;
 	const entry = shaderId & 0x7fff;
 	if (entry === 8) return textureCount === 2 ? 8 : null;
-	return (entry === 3 || entry === 9 || entry === 20) && textureCount === 3 ? entry : null;
+	return (entry === 3 || entry === 9 || entry === 17 || entry === 20) && textureCount === 3 ? entry : null;
 }
 
 /** The value of a texture coordinate lookup that maps the texture onto the model as a reflection. */
