@@ -3,7 +3,7 @@ import { MeshBVH } from 'three-mesh-bvh';
 import type { CascStorage } from '../casc/storage';
 import { chunks } from '../formats/chunks';
 import { addedSecondTexture, Blend, environmentLayer, multipliedSecondTexture, reflectedEntry, M2_MATERIAL_TWO_SIDED, M2_MATERIAL_UNFOGGED, M2_MATERIAL_UNLIT, parseM2, parseSkin, type M2File, type M2Skin, type MultipliedTexture } from '../formats/m2';
-import { ANIM, attachmentPoints, externalSequences, m2Skeleton, sequenceAnimation, skelSkeleton, skinVertex, standAnimation, standPose, type AnimationClip, type AttachmentPoint, type BoneAnimation, type Skeleton } from '../formats/m2Pose';
+import { ANIM, attachmentPoints, billboardBones, externalSequences, m2Skeleton, sequenceAnimation, skelSkeleton, skinVertex, standAnimation, standPose, type AnimationClip, type AttachmentPoint, type BoneAnimation, type Skeleton } from '../formats/m2Pose';
 import { parseParticleEmitters, type ParticleEmitter } from '../formats/m2Particles';
 import {
 	parseWmoGroup, parseWmoRoot, WMO_GROUP_INTERIOR, WMO_LIQUID_CELL, type WmoGroup, visibleWmoGroups, WMO_MATERIAL_TWO_SIDED, WMO_MATERIAL_UNFOGGED, WMO_MATERIAL_UNLIT, WMO_SHADER_DIFFUSE_EMISSIVE, wmoGlowStrength, WMO_SHADER_TWO_LAYER_DIFFUSE, WMO_SHADER_TWO_LAYER_DIFFUSE_OPAQUE, wmoLayerAlpha, WMO_SHADER_ENV, WMO_SHADER_ENV_METAL, WMO_SHADER_TWO_LAYER_ENV_METAL, WMO_SHADER_TWO_LAYER_TERRAIN, WMO_TERRAIN_LAYER_SCALE,
@@ -83,6 +83,8 @@ export interface ModelMaterial {
 	multiplyScroll?: [number, number];
 	/** 0xRRGGBB a building's material glows with at night, at full night (lit windows). */
 	nightGlow?: number;
+	/** Some of its vertices are billboards, turned to the camera (ModelData.billboard). */
+	billboard?: true;
 	/** Never drawn: a building's collision-only triangles, there to be walked on and bumped into. */
 	collision?: true;
 	/** Buildings: the TerrainType it's made of, for what footsteps on it sound like (0 none). */
@@ -117,6 +119,8 @@ export interface ModelData {
 	/** WMOs only: doodad sets, each a list of models placed in the WMO's local space. */
 	doodadSets?: { name: string; doodads: { fdid: number; matrix: Mat4 }[] }[];
 	/** Moving models: the Stand loop for GPU skinning, and each vertex's bones (4 indices, weights 0-255). */
+	/** Per vertex, the pivot and code of the billboard it belongs to (see billboardBones). */
+	billboard?: Float32Array;
 	animation?: ModelAnimation;
 	/** WMOs only: liquid surfaces in model space. */
 	liquids?: LiquidMesh[];
@@ -308,6 +312,8 @@ interface PreparedM2 {
 	animation: BoneAnimation | null;
 	boneIndex: Uint16Array | null;
 	boneWeight: Uint8Array | null;
+	/** Per vertex, the pivot and code of the billboard it belongs to (0: none); null without any. */
+	billboard: Float32Array | null;
 	emitters: ParticleEmitter[];
 }
 
@@ -368,6 +374,8 @@ function prepareM2(storage: CascStorage, fdid: number, stand: boolean, file?: Ui
 		const bones = !animation && stand ? standPose(skeleton, external) : null;
 		const boneIndex = animation ? new Uint16Array(n * 4) : null;
 		const boneWeight = animation ? new Uint8Array(n * 4) : null;
+		const billboards = billboardBones(skeleton);
+		const billboard = billboards.some(Boolean) ? new Float32Array(n * 4) : null;
 		for (let i = 0; i < n; i++) {
 			const o = skin.vertexLookup[i] * 48;
 			if (o + 48 > vertices.length) continue;
@@ -385,6 +393,25 @@ function prepareM2(storage: CascStorage, fdid: number, stand: boolean, file?: Ui
 					normals[i * 3 + k] = v.getFloat32(o + 20 + k * 4, true);
 				}
 			}
+			if (billboard) {
+				// The bone with the most say over the vertex.
+				let k = 0;
+				for (let j = 1; j < 4; j++) if (v.getUint8(o + 12 + j) > v.getUint8(o + 12 + k)) k = j;
+				const bone = v.getUint8(o + 16 + k);
+				const found = billboards[bone];
+				if (found) {
+					let pivot = found.pivot;
+					const m = bones?.[bone];
+					if (m) {
+						// Posed here once: the pivot moves as the bone does, and the shape about it keeps the bind's turn.
+						const [x, y, z] = pivot;
+						pivot = [m[0] * x + m[4] * y + m[8] * z + m[12], m[1] * x + m[5] * y + m[9] * z + m[13], m[2] * x + m[6] * y + m[10] * z + m[14]];
+						const scale = Math.hypot(m[0], m[1], m[2]);
+						for (let j = 0; j < 3; j++) positions[i * 3 + j] = pivot[j] + scale * (v.getFloat32(o + j * 4, true) - found.pivot[j]);
+					}
+					billboard.set([...pivot, found.code], i * 4);
+				}
+			}
 			uvs[i * 2] = v.getFloat32(o + 32, true);
 			uvs[i * 2 + 1] = v.getFloat32(o + 36, true);
 			uvs2[i * 2] = v.getFloat32(o + 40, true);
@@ -393,7 +420,7 @@ function prepareM2(storage: CascStorage, fdid: number, stand: boolean, file?: Ui
 		return {
 			m2, skin, positions, normals, uvs, uvs2, indices: Uint32Array.from(skin.indices),
 			// Animated bodies still need the resting frames, for held items' particles.
-			attachments: attachmentPoints(skeleton, bones ?? (animation ? standPose(skeleton, external) : null)), animation, boneIndex, boneWeight,
+			attachments: attachmentPoints(skeleton, bones ?? (animation ? standPose(skeleton, external) : null)), animation, boneIndex, boneWeight, billboard,
 			emitters: parseParticleEmitters(bytes, m2.md20, m2.textures.map((t) => t.fdid), skeleton),
 		};
 	})();
@@ -560,6 +587,9 @@ export async function loadM2(storage: CascStorage, fdid: number, options: M2Opti
 	const boneIndex = animated ? new Uint16Array(vertexCount * 4) : null;
 	const boneWeight = animated ? new Uint8Array(vertexCount * 4) : null;
 	const batches: ModelBatch[] = [];
+	// The body's alone: gear's aren't turned.
+	const billboard = prepared.billboard ? new Float32Array(vertexCount * 4) : undefined;
+	billboard?.set(prepared.billboard!);
 	let vbase = 0;
 	let ibase = 0;
 	parts.forEach((p, n) => {
@@ -598,7 +628,12 @@ export async function loadM2(storage: CascStorage, fdid: number, options: M2Opti
 		}
 		for (let i = 0; i < src.indices.length; i++) indices[ibase + i] = src.indices[i] + vbase;
 		// Gear draws after the body's own batches.
-		for (const batch of p.batches) batches.push({ ...batch, start: batch.start + ibase, order: batch.order + n * 1_000_000 });
+		for (const batch of p.batches) {
+			// A batch of billboard vertices needs a material that turns them.
+			const turned = n === 0 && billboard && src.indices.subarray(batch.start, batch.start + batch.count).some((i) => src.billboard![i * 4 + 3] > 0);
+			const material = turned ? { ...batch.material, billboard: true as const } : batch.material;
+			batches.push({ ...batch, material, start: batch.start + ibase, order: batch.order + n * 1_000_000 });
+		}
 		vbase += count;
 		ibase += src.indices.length;
 	});
@@ -621,7 +656,7 @@ export async function loadM2(storage: CascStorage, fdid: number, options: M2Opti
 		motion: e.motion && { duration: e.motion.duration, frames: e.motion.frames.map((f) => place(p, f)) },
 	})));
 	return {
-		fdid, positions, normals, uvs, uvs2: packed.batches.some((b) => b.material.multiply || b.material.reflected || b.material.secondUv) ? uvs2 : undefined, baked: null, indices: packed.indices, batches: mergeBatches(packed.batches),
+		fdid, positions, normals, billboard, uvs, uvs2: packed.batches.some((b) => b.material.multiply || b.material.reflected || b.material.secondUv) ? uvs2 : undefined, baked: null, indices: packed.indices, batches: mergeBatches(packed.batches),
 		radius: prepared.m2.bounds.radius || boundingRadius(positions), height: topOf(positions, packed.indices, packed.batches),
 		// The bone data is shared by every look of this model, so it's keyed for reuse on the GPU.
 		animation: anim && boneIndex && boneWeight

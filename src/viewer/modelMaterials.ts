@@ -55,7 +55,7 @@ export function createModelMaterial(m: ModelMaterial, texture: THREE.Texture | n
 		material.userData.nightGlow = [(m.nightGlow >> 16) & 0xff, (m.nightGlow >> 8) & 0xff, m.nightGlow & 0xff];
 	}
 	if (baked && material instanceof THREE.MeshLambertMaterial) applyBakedLighting(material);
-	else if (skin || m.uvScroll || m.environment) applyModelAnimation(material, skin, m.uvScroll ?? null, !!m.environment, mask, m.blend);
+	else if (skin || m.uvScroll || m.environment || m.billboard) applyModelAnimation(material, skin, m.uvScroll ?? null, !!m.environment, mask, m.blend, !!m.billboard);
 
 	switch (m.blend) {
 		case Blend.Opaque:
@@ -380,6 +380,50 @@ uniform float uTime;
 #ifdef M2_UV_SCROLL
 	uniform vec2 uUvScroll;
 #endif
+#ifdef M2_BILLBOARD
+	/** The pivot, and under 2 for none, 2 turned whole to the camera, 3-5 about the model's X, Y or Z alone. */
+	attribute vec4 billboard;
+#endif
+`;
+
+// Turns a billboard's vertices about its pivot, so the model's X faces the camera, Y lies to its right and Z up
+// (wowdev.wiki/M2#Bones). The view's axes are taken into model space, where the offset from the pivot is re-laid along
+// them, so what follows (projection, fog, reflections) sees the turned vertex.
+const BILLBOARD = /* glsl */ `
+#ifdef M2_BILLBOARD
+	if (billboard.w > 1.5) {
+		vec3 centre = billboard.xyz;
+		vec3 offset = position - billboard.xyz;
+		#ifdef M2_SKINNED
+			centre = (animSkin * vec4(centre, 1.0)).xyz;
+			offset *= length(animSkin[0].xyz);
+		#endif
+		#ifdef USE_INSTANCING
+			mat3 toView = mat3(modelViewMatrix) * mat3(instanceMatrix);
+		#else
+			mat3 toView = mat3(modelViewMatrix);
+		#endif
+		// A row vector times a matrix is its transpose, here its inverse but for scale.
+		vec3 front = normalize(vec3(0.0, 0.0, 1.0) * toView);
+		vec3 right = normalize(vec3(1.0, 0.0, 0.0) * toView);
+		vec3 up = normalize(vec3(0.0, 1.0, 0.0) * toView);
+		if (billboard.w > 4.5) {
+			up = vec3(0.0, 0.0, 1.0);
+			front = normalize(front - up * dot(front, up));
+			right = cross(up, front);
+		} else if (billboard.w > 3.5) {
+			right = vec3(0.0, 1.0, 0.0);
+			front = normalize(front - right * dot(front, right));
+			up = cross(front, right);
+		} else if (billboard.w > 2.5) {
+			vec3 axis = vec3(1.0, 0.0, 0.0);
+			right = normalize(cross(front, axis));
+			up = cross(axis, right);
+			front = axis;
+		}
+		transformed = centre + front * offset.x + right * offset.y + up * offset.z;
+	}
+#endif
 `;
 
 // The texture coordinates of a reflection: the view reflected off the surface, put on a sphere map as the game does
@@ -454,16 +498,16 @@ export function createSkinnedDepthMaterial(skin: SkinUniforms): THREE.MeshDepthM
  * Animates an M2 batch on the GPU: bone skinning from the model's sampled Stand loop (each
  * instance offset by its own phase so copies don't move in step), and steady texture scrolling.
  */
-function applyModelAnimation(material: THREE.MeshLambertMaterial | THREE.MeshBasicMaterial | THREE.MeshDepthMaterial, skin: SkinUniforms | null, uvScroll: [number, number] | null, environment = false, mask: THREE.Texture | null = null, blend: number = Blend.Opaque): void {
+function applyModelAnimation(material: THREE.MeshLambertMaterial | THREE.MeshBasicMaterial | THREE.MeshDepthMaterial, skin: SkinUniforms | null, uvScroll: [number, number] | null, environment = false, mask: THREE.Texture | null = null, blend: number = Blend.Opaque, billboard = false): void {
 	const posed = !!skin?.uPoseA;
-	material.defines = { ...(material.defines ?? {}), ...(skin ? { M2_SKINNED: '' } : {}), ...(posed ? { M2_POSED: '' } : {}), ...(uvScroll ? { M2_UV_SCROLL: '' } : {}), ...(environment ? { M2_ENVIRONMENT: '' } : {}), ...(environment && mask ? { M2_ENVIRONMENT_MASK: '' } : {}) };
+	material.defines = { ...(material.defines ?? {}), ...(skin ? { M2_SKINNED: '' } : {}), ...(posed ? { M2_POSED: '' } : {}), ...(uvScroll ? { M2_UV_SCROLL: '' } : {}), ...(environment ? { M2_ENVIRONMENT: '' } : {}), ...(environment && mask ? { M2_ENVIRONMENT_MASK: '' } : {}), ...(billboard ? { M2_BILLBOARD: '' } : {}) };
 	material.onBeforeCompile = (shader) => {
 		Object.assign(shader.uniforms, { uTime: liquidTime, uUvScroll: { value: new THREE.Vector2(...(uvScroll ?? [0, 0])) }, uMask: { value: mask } }, skin ?? {});
 		shader.vertexShader = shader.vertexShader
 			.replace('#include <common>', `#include <common>\n${SKIN_VERTEX_PARS}`)
 			.replace('void main() {', `void main() {\n${SKIN_BASE}`)
 			.replace('#include <skinnormal_vertex>', '#ifdef M2_SKINNED\n\tobjectNormal = mat3(animSkin) * objectNormal;\n#endif')
-			.replace('#include <skinning_vertex>', '#ifdef M2_SKINNED\n\ttransformed = (animSkin * vec4(transformed, 1.0)).xyz;\n#endif')
+			.replace('#include <skinning_vertex>', '#ifdef M2_SKINNED\n\ttransformed = (animSkin * vec4(transformed, 1.0)).xyz;\n#endif' + BILLBOARD)
 			.replace('#include <uv_vertex>', '#include <uv_vertex>\n#if defined( M2_UV_SCROLL ) && defined( USE_MAP )\n\tvMapUv += uUvScroll * uTime;\n#endif')
 			.replace('#include <project_vertex>', `#include <project_vertex>\n${ENVIRONMENT_UV}`);
 		if (mask) {
@@ -480,6 +524,6 @@ function applyModelAnimation(material: THREE.MeshLambertMaterial | THREE.MeshBas
 				.replace('#include <map_fragment>', `#include <map_fragment>\n\t${masked}`);
 		}
 	};
-	material.customProgramCacheKey = () => `m2-anim-${material.type}-${skin ? 1 : 0}-${posed ? 1 : 0}-${uvScroll ? 1 : 0}-${environment ? 1 : 0}-${environment && mask ? blend : 0}`;
+	material.customProgramCacheKey = () => `m2-anim-${material.type}-${skin ? 1 : 0}-${posed ? 1 : 0}-${uvScroll ? 1 : 0}-${environment ? 1 : 0}-${environment && mask ? blend : 0}-${billboard ? 1 : 0}`;
 
 }

@@ -238,6 +238,27 @@ const nlerp = (a: Quat, b: Quat, f: number): Quat => {
 	return q.map((v) => v / len) as Quat;
 };
 
+/**
+ * Bone flags of a billboard, which the game turns to the camera: whole (spherical), or about its model X, Y or Z axis
+ * alone. Their codes, as the `billboard` vertex attribute has them, are 2 to 5 in this order: a geometry without the
+ * attribute reads 1 in its place, which must mean none.
+ */
+const BILLBOARD_FLAGS = [0x8, 0x10, 0x20, 0x40];
+
+/** For each bone, the billboard it is or hangs under: that bone's pivot and code. Null for the rest. */
+export function billboardBones(skeleton: Skeleton): ({ pivot: [number, number, number]; code: number } | null)[] {
+	const { view, base, offset, count } = skeleton.bones;
+	const at = (b: number) => base + offset + b * BONE_SIZE;
+	return Array.from({ length: count }, (_, bone) => {
+		for (let b = bone, depth = 0; b >= 0 && b < count && depth < 256; b = view.getInt16(at(b) + 8, true), depth++) {
+			const found = BILLBOARD_FLAGS.findIndex((flag) => view.getUint32(at(b) + 4, true) & flag);
+			const code = found + 2;
+			if (found >= 0) return { pivot: [0, 4, 8].map((k) => view.getFloat32(at(b) + 76 + k, true)) as [number, number, number], code };
+		}
+		return null;
+	});
+}
+
 /** Bone matrices (bind space -> posed model space) at time t (ms) of the Stand sequence. */
 function poseAt(s: StandSequence, t: number): Mat4[] {
 	const { view, base, offset, count } = s.skeleton.bones;

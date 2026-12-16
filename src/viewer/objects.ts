@@ -580,6 +580,7 @@ export class ObjectManager {
 		geometry.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
 		geometry.setAttribute('normal', new THREE.BufferAttribute(data.normals, 3));
 		geometry.setAttribute('uv', new THREE.BufferAttribute(data.uvs, 2));
+		if (data.billboard) geometry.setAttribute('billboard', new THREE.BufferAttribute(data.billboard, 4));
 		if (data.uvs2) geometry.setAttribute('uvSecond', new THREE.BufferAttribute(data.uvs2, 2));
 		if (data.layerWeights) geometry.setAttribute('layerWeight', new THREE.BufferAttribute(data.layerWeights, 1));
 		if (data.baked) geometry.setAttribute('baked', new THREE.BufferAttribute(data.baked, 4));
@@ -657,7 +658,7 @@ export class ObjectManager {
 		entry.radius = data.radius;
 		// Its true size is known now: near after all, its structure is built straight away.
 		if (entry.pendingBvh && this.withinBvhReach(entry)) void this.buildBvh(entry);
-		entry.data = { ...data, positions: new Float32Array(0), normals: new Float32Array(0), uvs: new Float32Array(0), uvs2: undefined, layerWeights: undefined, baked: null, indices: new Uint32Array(0), liquids: [], animation: undefined };
+		entry.data = { ...data, positions: new Float32Array(0), normals: new Float32Array(0), uvs: new Float32Array(0), uvs2: undefined, billboard: undefined, layerWeights: undefined, baked: null, indices: new Uint32Array(0), liquids: [], animation: undefined };
 		entry.state = 'ready';
 		entry.dirty = true;
 		for (const fn of entry.onReady.splice(0)) fn(entry);
@@ -995,7 +996,7 @@ export class ObjectManager {
 		};
 		if (skin || m.uvScroll || m.collision) return create();
 		// Everything createModelMaterial (and applyWalkable) goes by.
-		const key = `${building ? 1 : 0}:${texture?.id ?? 0}:${baked ? 1 : 0}:${m.blend}:${m.twoSided ? 1 : 0}:${m.unlit ? 1 : 0}:${m.unfogged ? 1 : 0}:${m.opacity}:${m.nightGlow ?? 0}:${m.environment ? 1 : 0}:${mask?.id ?? 0}:${multiply?.id ?? 0}:${m.multiply2x ? 1 : 0}${m.multiplyAlpha ?? ''}${m.multiplyEdgeFade ? 'f' : ''}${m.multiplyEnvironment ? 'e' : ''}${m.multiplyFirstUv ? '1' : ''}${m.secondUv ? '2' : ''}:${m.envMetal ? `E${third?.id ?? 0}` : ''}:${m.shine ? (m.shine.tinted ? 'T' : 'S') : ''}:${m.reflected ? `${m.reflected.entry},${third?.id ?? 0},${m.reflected.weight},${m.reflected.scroll ?? ''}` : ''}${m.layer ? (m.layerOpaque ? 'o' : 'l') : ''}:${m.multiplyScroll ?? ''}:${m.tint ?? ''}`;
+		const key = `${building ? 1 : 0}:${texture?.id ?? 0}:${baked ? 1 : 0}:${m.blend}:${m.twoSided ? 1 : 0}:${m.unlit ? 1 : 0}:${m.unfogged ? 1 : 0}:${m.opacity}:${m.nightGlow ?? 0}:${m.environment ? 1 : 0}:${mask?.id ?? 0}:${multiply?.id ?? 0}:${m.multiply2x ? 1 : 0}${m.multiplyAlpha ?? ''}${m.multiplyEdgeFade ? 'f' : ''}${m.multiplyEnvironment ? 'e' : ''}${m.multiplyFirstUv ? '1' : ''}${m.secondUv ? '2' : ''}${m.billboard ? 'B' : ''}:${m.envMetal ? `E${third?.id ?? 0}` : ''}:${m.shine ? (m.shine.tinted ? 'T' : 'S') : ''}:${m.reflected ? `${m.reflected.entry},${third?.id ?? 0},${m.reflected.weight},${m.reflected.scroll ?? ''}` : ''}${m.layer ? (m.layerOpaque ? 'o' : 'l') : ''}:${m.multiplyScroll ?? ''}:${m.tint ?? ''}`;
 		let shared = this.sharedMaterials.get(key);
 		if (!shared) {
 			shared = { material: create(), refs: 0 };
