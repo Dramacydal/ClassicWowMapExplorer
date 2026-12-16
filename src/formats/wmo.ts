@@ -7,6 +7,32 @@ export const WMO_MATERIAL_CLAMP_S = 0x40;
 export const WMO_MATERIAL_CLAMP_T = 0x80;
 /** Self-illuminated day and night: the material shows its sidnColor at night (the lit windows of an inn). */
 export const WMO_MATERIAL_SIDN = 0x10;
+/** Material shaders (MOMT) that show a second texture, on the second coordinates, where the second vertex colours say so. */
+export const WMO_SHADER_TWO_LAYER_DIFFUSE = 6;
+export const WMO_SHADER_TWO_LAYER_DIFFUSE_OPAQUE = 13;
+/** Material shaders (MOMT) whose second texture is a reflection added where the first's alpha says (MapObjEnv and MapObjEnvMetal, which also tints it by the first). */
+export const WMO_SHADER_ENV = 3;
+export const WMO_SHADER_ENV_METAL = 5;
+/** The material shader (MOMT) of two layers and a reflection (MapObjTwoLayerEnvMetal). */
+export const WMO_SHADER_TWO_LAYER_ENV_METAL = 7;
+/** The material shader (MOMT) that lays its second texture from above, by the model's own x and y, where the blend colours say. */
+export const WMO_SHADER_TWO_LAYER_TERRAIN = 8;
+/** Repeats of that texture per yard, mirrored (MapObjDiffuse_Comp_Terrain). */
+export const WMO_TERRAIN_LAYER_SCALE = -0.24;
+/** Group flag: it has the second vertex colours (MOCV), whose alpha alone counts. */
+const WMO_GROUP_HAS_SECOND_COLORS = 0x1000000;
+
+/**
+ * How much of a two-layer material's first texture each vertex of a group shows (255 all, 0 none), or null when the
+ * group doesn't say. The alpha of the second MOCV set, which is the only set of a group without the first colours.
+ */
+export function wmoLayerAlpha(group: Pick<WmoGroup, 'flags' | 'colors' | 'colors2Alpha'>): Uint8Array | null {
+	if (!(group.flags & WMO_GROUP_HAS_SECOND_COLORS)) return null;
+	if (group.colors2Alpha) return group.colors2Alpha;
+	const colors = group.colors;
+	return colors && Uint8Array.from({ length: colors.length / 4 }, (_, i) => colors[i * 4 + 3]);
+}
+
 /** The material shader (MOMT) whose second texture glows: MapObjDiffuseEmissive, the windows of Orgrimmar. */
 export const WMO_SHADER_DIFFUSE_EMISSIVE = 9;
 
@@ -33,6 +59,8 @@ export interface WmoMaterial {
 	texture: number;
 	/** The second texture (file ID, or a name offset in old files), 0 for none. */
 	texture2: number;
+	/** The third texture, likewise. */
+	texture3: number;
 	/** 0xRRGGBB it glows with at night (a material with the SIDN flag), 0 for none. */
 	sidn: number;
 	/** TerrainType it's made of, for footsteps (0 none). */
@@ -81,6 +109,8 @@ export interface WmoGroup {
 	positions: Float32Array;
 	normals: Float32Array;
 	uvs: Float32Array;
+	/** The second MOTV set, empty if there is none. */
+	uvs2: Float32Array;
 	/** RGBA 0-255 (first MOCV set), or null. */
 	colors: Uint8Array | null;
 	/** The alpha of each vertex in the second MOCV set (how strongly a glowing material glows there), or null if the group has no second set. */
@@ -126,7 +156,7 @@ export function parseWmoRoot(bytes: Uint8Array): WmoRoot {
 	if (momt) {
 		for (let i = 0; i < momt.size / 64; i++) {
 			const o = momt.offset + i * 64;
-			materials.push({ flags: view.getUint32(o, true), shader: view.getUint32(o + 4, true), blend: view.getUint32(o + 8, true), texture: view.getUint32(o + 12, true), texture2: view.getUint32(o + 24, true), sidn: view.getUint32(o, true) & WMO_MATERIAL_SIDN ? view.getUint32(o + 16, true) & 0xffffff : 0, ground: view.getUint32(o + 32, true) });
+			materials.push({ flags: view.getUint32(o, true), shader: view.getUint32(o + 4, true), blend: view.getUint32(o + 8, true), texture: view.getUint32(o + 12, true), texture2: view.getUint32(o + 24, true), texture3: view.getUint32(o + 36, true), sidn: view.getUint32(o, true) & WMO_MATERIAL_SIDN ? view.getUint32(o + 16, true) & 0xffffff : 0, ground: view.getUint32(o + 32, true) });
 		}
 	}
 
@@ -223,6 +253,7 @@ export function parseWmoGroup(bytes: Uint8Array): WmoGroup {
 		positions: new Float32Array(0),
 		normals: new Float32Array(0),
 		uvs: new Float32Array(0),
+		uvs2: new Float32Array(0),
 		colors: null,
 		colors2Alpha: null,
 		indices: new Uint16Array(0),
@@ -246,6 +277,7 @@ export function parseWmoGroup(bytes: Uint8Array): WmoGroup {
 				break;
 			case 'MOTV':
 				if (group.uvs.length === 0) group.uvs = floats(c);
+				else if (group.uvs2.length === 0) group.uvs2 = floats(c);
 				break;
 			case 'MOCV':
 				if (group.colors && !group.colors2Alpha) {

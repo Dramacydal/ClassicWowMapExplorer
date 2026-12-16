@@ -10,6 +10,150 @@ export const Blend = {
 	BlendAdd: 7,
 } as const;
 
+/** How a batch's second texture is added to the first, by its alpha. */
+export interface AddedTexture {
+	/** Scaled by the batch's second transparency weight (the Wgt shaders). */
+	weighted: boolean;
+	/** Mapped onto the model as a reflection (a sphere map of the view) instead of by the model's coordinates: the shine of metal. */
+	environment: boolean;
+	/** On the model's second texture coordinates (Diffuse_T1_T2). */
+	secondCoordinates?: true;
+	/** Hidden where the first texture is opaque, by its alpha (the _Alpha ones: the shine only shows through where the cloth is see-through). */
+	hiddenByFirst: boolean;
+	/** How it is drawn over the first: Add, or Mod and Mod2x, which shade the first by it (the metal of a doorknob, the shine of an armour plate). */
+	blend: typeof Blend.Add | typeof Blend.Mod | typeof Blend.Mod2x;
+}
+
+/** The entries of the game's shader table (https://wowdev.wiki/M2/.skin) that lay the second texture over the first, as a glow, a shine or a shading. */
+const ADDING_ENTRIES: Record<number, AddedTexture> = {
+	// Combiners_Opaque_AddAlpha and Combiners_Mod_AddAlpha: the glow of a mushroom's cap.
+	5: { weighted: false, environment: false, hiddenByFirst: false, blend: Blend.Add },
+	6: { weighted: false, environment: false, hiddenByFirst: false, blend: Blend.Add },
+	// Combiners_Opaque_AddAlpha_Wgt and Combiners_Mod_AddAlpha_Wgt.
+	10: { weighted: true, environment: false, hiddenByFirst: false, blend: Blend.Add },
+	14: { weighted: true, environment: false, hiddenByFirst: false, blend: Blend.Add },
+	// The same adds on the sphere map (VS_Diffuse_T1_Env): Opaque_AddAlpha, Opaque_AddAlpha_Alpha, Mod_AddAlpha,
+	// Mod_AddAlpha_Alpha, Mod_Add_Alpha and Mod_AddAlpha_Wgt. The _Alpha ones hide the sheen where the first
+	// texture is opaque, and Mod_Add_Alpha adds the second whole rather than by its alpha, which this does too.
+	1: { weighted: false, environment: true, hiddenByFirst: false, blend: Blend.Add },
+	2: { weighted: false, environment: true, hiddenByFirst: true, blend: Blend.Add },
+	4: { weighted: false, environment: true, hiddenByFirst: false, blend: Blend.Add },
+	7: { weighted: false, environment: true, hiddenByFirst: true, blend: Blend.Add },
+	11: { weighted: false, environment: true, hiddenByFirst: true, blend: Blend.Add },
+	13: { weighted: true, environment: true, hiddenByFirst: false, blend: Blend.Add },
+	// Opaque_Mod2xNA_Alpha and Opaque_ModNA_Alpha: not added but shading the first texture, where it is see-through
+	// (the first texture's alpha says how much of it is metal): by the second doubled, or by the second.
+	0: { weighted: false, environment: true, hiddenByFirst: true, blend: Blend.Mod2x },
+	12: { weighted: false, environment: true, hiddenByFirst: true, blend: Blend.Mod },
+};
+
+/**
+ * Whether a batch's second texture is added to the first, as a glow or a shine, and how; null when it isn't.
+ * Clients that keep two layers in one batch (the 3.x ones have a batch for each) name the shader by an
+ * entry of the table (0x8000 and its number) or, as the older ones did and some models still have, by bits:
+ * 0x80 and 0x8 put the first and the second texture on the model as a reflection, 0x4000 on the second coordinates,
+ * 0x70 make it the Mod family and the low three bits choose how: 3 and 7 add. The Mod ones (Mod_Add, Mod_AddNA) add the
+ * second texture whole but give the batch the alpha of both textures together, so it is as transparent as they are
+ * (a flame's sheet is see-through where the flame is not), which added by the second texture's alpha comes close to.
+ */
+export function addedSecondTexture(shaderId: number, textureCount: number): AddedTexture | null {
+	if (textureCount !== 2) return null;
+	if (shaderId & 0x8000) return ADDING_ENTRIES[shaderId & 0x7fff] ?? null;
+	if (shaderId & 0x80) return null;
+	const how = shaderId & 7;
+	if (how !== 3 && how !== 7) return null;
+	// Combiners_Opaque_AddAlpha, or Combiners_Mod_Add and Combiners_Mod_AddNA.
+	const environment = !!(shaderId & 0x8);
+	return {
+		weighted: false, environment, hiddenByFirst: false, blend: Blend.Add,
+		...(!environment && shaderId & 0x4000 && { secondCoordinates: true as const }),
+	};
+}
+
+/**
+ * How a batch's second texture is multiplied into the first, on the model's second texture coordinates or as a
+ * reflection, or on the first (the vertex shaders Diffuse_T1_T2, T1_Env and T1_T1), or null when it isn't.
+ */
+export interface MultipliedTexture {
+	/** The product is doubled (Mod2x). */
+	double: boolean;
+	/** Whose alpha the batch takes: both textures' multiplied, only the first's or the second's, or neither. */
+	alpha: 'both' | 'first' | 'second' | 'none';
+	/** Faded where the surface is seen edge-on (the vertex shader Diffuse_EdgeFade_T1_T2): beams and vortices. */
+	edgeFade?: true;
+	/** The second texture lies on the model as a reflection of the view (Diffuse_T1_Env), not by its coordinates. */
+	environment?: true;
+	/** The first texture lies on the model as a reflection (Diffuse_Env_T1). */
+	firstReflected?: true;
+	/** The second texture lies on the model's first coordinates (Diffuse_T1_T1 and Env_T1). */
+	firstCoordinates?: true;
+}
+
+/**
+ * Combiners_Mod_Mod (0x4011) and Mod_Mod2x (0x4014) multiply colour and alpha of both, so the batch is cut out by the
+ * two together (a nest's sticks over its rock). Combiners_Opaque_Mod (0x4001) multiplies the colours and takes the
+ * second's alpha; Opaque_Mod2xNA (0x4006) doubles the colours' product and takes neither, Mod_Mod2xNA (0x4016) doubles
+ * it and takes the first's.
+ */
+export function multipliedSecondTexture(shaderId: number, textureCount: number): MultipliedTexture | null {
+	// The bit form names two combiners however many textures there are (wowdev.wiki's M2GetPixelShaderID); the table's entries have two here.
+	if (textureCount < 2 || (shaderId & 0x8000 && textureCount !== 2)) return null;
+	// The entries 21, Mod_Mod, and 33, Mod_Mod2x, of the game's table, both over Diffuse_EdgeFade_T1_T2.
+	if (shaderId & 0x8000) {
+		const entry = shaderId & 0x7fff;
+		return entry === 21 || entry === 33 ? { double: entry === 33, alpha: 'both', edgeFade: true } : null;
+	}
+	const combined = combiner(shaderId);
+	if (!combined) return null;
+	// Diffuse_Env_T1: the first texture is the reflection, the second on the first coordinates. Both reflected isn't drawn.
+	if (shaderId & 0x80) return shaderId & 0x8 ? null : { ...combined, firstReflected: true, firstCoordinates: true };
+	if (shaderId & 0x8) return { ...combined, environment: true };
+	return shaderId & 0x4000 ? combined : { ...combined, firstCoordinates: true };
+}
+
+/** The pixel shader of an older form of the id, of those that multiply: the low three bits, and 0x70 for the Mod family. */
+function combiner(shaderId: number): MultipliedTexture | null {
+	const how = shaderId & 7;
+	if (!(shaderId & 0x70)) {
+		// 6 is Opaque_Mod2xNA; 1, 2 and 5 are Opaque_Mod.
+		if (how === 6) return { double: true, alpha: 'none' };
+		// 0 is Opaque_Opaque; an id of 0 whole is the 3.x files', which name no shader.
+		if (how === 0) return shaderId ? { double: false, alpha: 'none' } : null;
+		return how === 1 || how === 2 || how === 5 ? { double: false, alpha: 'second' } : null;
+	}
+	// 0 is Mod_Opaque; 3 and 7 are the Add ones, 4 Mod_Mod2x, 6 Mod_Mod2xNA.
+	if (how === 0) return { double: false, alpha: 'first' };
+	if (how === 3 || how === 7) return null;
+	if (how === 6) return { double: true, alpha: 'first' };
+	return { double: how === 4, alpha: 'both' };
+}
+
+/**
+ * The entries of the game's shader table that lay the second texture on the model as a reflection and weigh the layers
+ * by the textures' alphas, taking none as the batch's own: 3 (Opaque_Mod2xNA_Alpha_Add), 8 (Opaque_Alpha_Alpha),
+ * 9 (Opaque_Mod2xNA_Alpha_3s) and 20 (Opaque_Mod2xNA_Alpha_Alpha): luggage, crates and tents.
+ */
+export type ReflectedEntry = 3 | 8 | 9 | 20;
+
+export function reflectedEntry(shaderId: number, textureCount: number): ReflectedEntry | null {
+	if (!(shaderId & 0x8000)) return null;
+	const entry = shaderId & 0x7fff;
+	if (entry === 8) return textureCount === 2 ? 8 : null;
+	return (entry === 3 || entry === 9 || entry === 20) && textureCount === 3 ? entry : null;
+}
+
+/** The value of a texture coordinate lookup that maps the texture onto the model as a reflection. */
+const COORD_ENVIRONMENT = 0xffff;
+
+/**
+ * Whether a batch of one texture, as the 3.x clients have it (a layer of its own), is mapped as a reflection:
+ * by its texture coordinate lookup, or by the bit of an older shader id.
+ */
+export function environmentLayer(batch: Pick<M2Batch, 'shaderId' | 'textureCount' | 'coordComboIndex'>, coordCombos: number[]): boolean {
+	if (batch.textureCount !== 1 || batch.shaderId & 0x8000) return false;
+	return !!(batch.shaderId & 0x80) || coordCombos[batch.coordComboIndex] === COORD_ENVIRONMENT;
+}
+
 export const M2_MATERIAL_UNLIT = 0x1;
 export const M2_MATERIAL_UNFOGGED = 0x2;
 export const M2_MATERIAL_TWO_SIDED = 0x4;
@@ -37,6 +181,8 @@ export interface M2File {
 	textures: M2Texture[];
 	materials: { flags: number; blend: number }[];
 	textureCombos: number[];
+	/** Per batch layer, how its texture is mapped: 0 the first coordinates, 1 the second, 0xffff a reflection. */
+	coordCombos: number[];
 	/** Static opacity per transparency slot (first key of the first animation), 0-1. */
 	transparency: number[];
 	/** Static colour alpha per colour slot, 0-1. */
@@ -59,8 +205,13 @@ export interface M2Batch {
 	indexStart: number;
 	indexCount: number;
 	materialIndex: number;
+	/** The first of textureCount texture lookups (and of as many transparency and UV animation lookups) the batch layers. */
 	textureComboIndex: number;
+	/** The first of textureCount texture coordinate lookups, see M2File.coordCombos. */
+	coordComboIndex: number;
 	textureCount: number;
+	/** The batch's shader: 0 in the 3.x clients, where it is worked out from the rest; from Cataclysm on, 0x8000 and the number of one in the game's table. */
+	shaderId: number;
 	transparencyIndex: number;
 	/** Index into textureTransformCombos, or 0xffff for none. */
 	uvAnimationIndex: number;
@@ -132,6 +283,7 @@ export function parseM2(bytes: Uint8Array): M2File {
 	const weights = arr(view, b, 0x58);
 	const materials = arr(view, b, 0x70);
 	const textureCombos = arr(view, b, 0x80);
+	const coordCombos = arr(view, b, 0x88);
 	const weightCombos = arr(view, b, 0x90);
 	const f = (o: number) => view.getFloat32(b + o, true);
 
@@ -146,6 +298,8 @@ export function parseM2(bytes: Uint8Array): M2File {
 		blend: view.getUint16(b + materials.offset + i * 4 + 2, true),
 	}));
 	const combos = Array.from({ length: textureCombos.count }, (_, i) => view.getUint16(b + textureCombos.offset + i * 2, true));
+
+	const coords = Array.from({ length: coordCombos.count }, (_, i) => view.getUint16(b + coordCombos.offset + i * 2, true));
 
 	// Texture weights: M2Track<fixed16> (20 bytes each), looked up through the weight combos.
 	const weightValues = Array.from({ length: weights.count }, (_, i) =>
@@ -199,6 +353,7 @@ export function parseM2(bytes: Uint8Array): M2File {
 		textures: texList,
 		materials: matList,
 		textureCombos: combos,
+		coordCombos: coords,
 		transparency,
 		colorAlpha,
 		uvScroll,
@@ -236,12 +391,14 @@ export function parseSkin(bytes: Uint8Array): M2Skin {
 			geoset: section.geoset,
 			flags: view.getUint8(o),
 			priorityPlane: view.getInt8(o + 1),
+			shaderId: view.getUint16(o + 2, true),
 			indexStart: section.indexStart,
 			indexCount: section.indexCount,
 			colorIndex: view.getInt16(o + 8, true),
 			materialIndex: view.getUint16(o + 10, true),
 			textureCount: view.getUint16(o + 14, true),
 			textureComboIndex: view.getUint16(o + 16, true),
+			coordComboIndex: view.getUint16(o + 18, true),
 			transparencyIndex: view.getUint16(o + 20, true),
 			uvAnimationIndex: view.getUint16(o + 22, true),
 		});

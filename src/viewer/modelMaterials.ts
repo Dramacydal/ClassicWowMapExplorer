@@ -35,7 +35,7 @@ export function setNightGlow(material: THREE.Material, strength: number): void {
  * geometry has a 'baked' attribute (WMO interior lighting), see applyBakedLighting. skin: the
  * model is animated on the GPU (see applyModelAnimation).
  */
-export function createModelMaterial(m: ModelMaterial, texture: THREE.Texture | null, baked: boolean, skin: SkinUniforms | null = null): THREE.Material {
+export function createModelMaterial(m: ModelMaterial, texture: THREE.Texture | null, baked: boolean, skin: SkinUniforms | null = null, mask: THREE.Texture | null = null, multiply: THREE.Texture | null = null, third: THREE.Texture | null = null): THREE.Material {
 	// Collision-only triangles are never drawn, but still ray-cast (ray casts don't look at visible).
 	if (m.collision) return new THREE.MeshBasicMaterial({ visible: false });
 	const params: THREE.MeshLambertMaterialParameters = {
@@ -54,7 +54,7 @@ export function createModelMaterial(m: ModelMaterial, texture: THREE.Texture | n
 		material.userData.nightGlow = [(m.nightGlow >> 16) & 0xff, (m.nightGlow >> 8) & 0xff, m.nightGlow & 0xff];
 	}
 	if (baked && material instanceof THREE.MeshLambertMaterial) applyBakedLighting(material);
-	else if (skin || m.uvScroll) applyModelAnimation(material, skin, m.uvScroll ?? null);
+	else if (skin || m.uvScroll || m.environment) applyModelAnimation(material, skin, m.uvScroll ?? null, !!m.environment, mask, m.blend);
 
 	switch (m.blend) {
 		case Blend.Opaque:
@@ -82,9 +82,210 @@ export function createModelMaterial(m: ModelMaterial, texture: THREE.Texture | n
 			material.blendDst = m.blend === Blend.Mod2x ? THREE.SrcColorFactor : THREE.ZeroFactor;
 			break;
 	}
+	if (m.secondUv) applySecondCoordinates(material);
+	if (multiply && third && m.envMetal) applyEnvMetal(material, multiply, third);
+	else if (multiply && m.shine) applyShine(material, multiply, !!m.shine.tinted);
+	else if (multiply && m.reflected) applyReflectedLayers(material, multiply, third, m.reflected);
+	else if (multiply) (m.layer ? applyBlendLayer : applySecondLayer)(material, multiply, m);
 	if (material.transparent || m.unlit) setNoShadow(material);
 	if (material instanceof THREE.MeshLambertMaterial) applyTerrainShadow(material);
 	return material;
+}
+
+// The normal in view space, after project_vertex; taken as in ENVIRONMENT_UV.
+const VIEW_NORMAL = /* glsl */ `
+		vec3 viewNormal = normal;
+		#ifdef M2_SKINNED
+			viewNormal = mat3(animSkin) * viewNormal;
+		#endif
+		#ifdef USE_INSTANCING
+			viewNormal = mat3(instanceMatrix) * viewNormal;
+		#endif
+		viewNormal = normalize(mat3(modelViewMatrix) * viewNormal);
+`;
+// The squared cosine between the normal and the view.
+const EDGE_FADE = /* glsl */ `
+	{
+		${VIEW_NORMAL}
+		float facing = dot(viewNormal, normalize(-mvPosition.xyz));
+		vEdgeFade = clamp(facing * facing, 0.0, 1.0);
+	}
+`;
+// The second texture's coordinates on a sphere map of the view, as in ENVIRONMENT_UV.
+const SECOND_REFLECTION = /* glsl */ `
+	{
+		${VIEW_NORMAL}
+		vec3 secondReflect = reflect(normalize(mvPosition.xyz), viewNormal);
+		vUvSecond = secondReflect.xy / (2.0 * length(vec3(secondReflect.xy, secondReflect.z + 1.0))) + 0.5;
+	}
+`;
+
+/**
+ * Multiplies a second texture into the first, colour and alpha, on the model's second texture coordinates (the
+ * 'uvSecond' attribute): the shader Combiners_Mod_Mod, or with double Combiners_Mod_Mod2x. The alpha test and
+ * blending see the product's alpha.
+ */
+function applySecondLayer(material: THREE.MeshLambertMaterial | THREE.MeshBasicMaterial, texture: THREE.Texture, m: ModelMaterial): void {
+	const double = !!m.multiply2x;
+	const alpha = m.multiplyAlpha ?? 'both';
+	const scroll = m.multiplyScroll ?? [0, 0];
+	// Only what is blended fades: the alpha test and opaque surfaces go by the textures alone.
+	const fade = !!m.multiplyEdgeFade && material.transparent;
+	// The client doubles the sRGB-encoded colours; here they are linear, so the factor is the one that leaves the
+	// first texture as it is where the second is its neutral 0.5 (0.2140411 linear).
+	const doubled = !double ? '' : '\n\tdiffuseColor.rgb /= 0.2140411;' + (alpha === 'none' || alpha === 'first' ? '' : '\n\tdiffuseColor.a = min(diffuseColor.a * 2.0, 1.0);');
+	const previous = material.onBeforeCompile;
+	const previousKey = material.customProgramCacheKey.bind(material);
+	// The product's alpha, the first's alone, the second's alone, or the material's own when neither texture's counts.
+	const taken = { both: 'diffuseColor.a * second.a', first: 'diffuseColor.a', second: 'opacity * second.a', none: 'opacity' }[alpha];
+	const combined = `{\n\t\tvec4 second = texture2D(uSecond, vUvSecond);\n\t\tdiffuseColor = vec4(diffuseColor.rgb * second.rgb, ${taken});\n\t}`;
+	material.onBeforeCompile = (shader, renderer) => {
+		previous.call(material, shader, renderer);
+		Object.assign(shader.uniforms, { uSecond: { value: texture }, uSecondScroll: { value: new THREE.Vector2(...scroll) }, uSecondTime: liquidTime });
+		shader.vertexShader = shader.vertexShader
+			.replace('#include <common>', '#include <common>\nattribute vec2 uvSecond;\nvarying vec2 vUvSecond;\nuniform vec2 uSecondScroll;\nuniform float uSecondTime;')
+			.replace('#include <uv_vertex>', `#include <uv_vertex>\n\tvUvSecond = ${m.multiplyFirstUv ? 'uv' : 'uvSecond'} + uSecondScroll * uSecondTime;`);
+		if (m.multiplyEnvironment) shader.vertexShader = shader.vertexShader.replace('#include <project_vertex>', `#include <project_vertex>\n${SECOND_REFLECTION}`);
+		if (fade) {
+			shader.vertexShader = shader.vertexShader
+				.replace('#include <common>', '#include <common>\nvarying float vEdgeFade;')
+				.replace('#include <project_vertex>', `#include <project_vertex>\n${EDGE_FADE}`);
+			shader.fragmentShader = shader.fragmentShader
+				.replace('#include <common>', '#include <common>\nvarying float vEdgeFade;')
+				.replace('#include <opaque_fragment>', '#include <opaque_fragment>\n\tgl_FragColor.a *= vEdgeFade;');
+		}
+		shader.fragmentShader = shader.fragmentShader
+			.replace('#include <common>', '#include <common>\nvarying vec2 vUvSecond;\nuniform sampler2D uSecond;')
+			.replace('#include <map_fragment>', `#include <map_fragment>\n\t${combined}${doubled}`);
+	};
+	material.customProgramCacheKey = () => `${previousKey()}-second${double ? '-2x' : ''}-${alpha}${fade ? '-fade' : ''}${m.multiplyEnvironment ? '-env' : ''}${m.multiplyFirstUv ? '-uv1' : ''}`;
+}
+
+/** Lays a material's texture on the model's second texture coordinates (the 'uvSecond' attribute). */
+function applySecondCoordinates(material: THREE.MeshLambertMaterial | THREE.MeshBasicMaterial): void {
+	const previous = material.onBeforeCompile;
+	const previousKey = material.customProgramCacheKey.bind(material);
+	material.onBeforeCompile = (shader, renderer) => {
+		previous.call(material, shader, renderer);
+		shader.vertexShader = shader.vertexShader
+			.replace('#include <common>', '#include <common>\nattribute vec2 uvSecond;')
+			// What scrolls the layer has moved vMapUv from the first coordinates by now.
+			.replace('#include <uv_vertex>', '#include <uv_vertex>\n\tvMapUv += uvSecond - uv;');
+	};
+	material.customProgramCacheKey = () => `${previousKey()}-uv2`;
+}
+
+// The entries' colour from the first, second and third textures. The client doubles sRGB-encoded colours, so the
+// doubling is by the linear factor as in applySecondLayer.
+const REFLECTED_COLOUR: Record<NonNullable<ModelMaterial['reflected']>['entry'], string> = {
+	3: 'mix(first.rgb * second.rgb / 0.2140411, first.rgb, first.a)',
+	8: 'mix(mix(first.rgb, second.rgb, second.a), first.rgb, first.a)',
+	9: 'mix(first.rgb * second.rgb / 0.2140411, thirdTexel.rgb, thirdTexel.a)',
+	20: 'mix(mix(first.rgb * second.rgb / 0.2140411, thirdTexel.rgb, thirdTexel.a), first.rgb, first.a)',
+};
+
+/**
+ * The layers of the entries 3, 8, 9 and 20 of the game's shader table: the second texture as a reflection of the view,
+ * the third on the first coordinates (entry 20: the second ones). Entry 3 adds the third, unlit, by its alpha and weight.
+ */
+function applyReflectedLayers(material: THREE.MeshLambertMaterial | THREE.MeshBasicMaterial, second: THREE.Texture, third: THREE.Texture | null, how: NonNullable<ModelMaterial['reflected']>): void {
+	const previous = material.onBeforeCompile;
+	const previousKey = material.customProgramCacheKey.bind(material);
+	const { entry } = how;
+	material.onBeforeCompile = (shader, renderer) => {
+		previous.call(material, shader, renderer);
+		Object.assign(shader.uniforms, {
+			uSecond: { value: second }, uThird: { value: third }, uThirdWeight: { value: how.weight },
+			uThirdScroll: { value: new THREE.Vector2(...(how.scroll ?? [0, 0])) }, uThirdTime: liquidTime,
+		});
+		shader.vertexShader = shader.vertexShader
+			.replace('#include <common>', '#include <common>\nattribute vec2 uvSecond;\nvarying vec2 vUvSecond;\nvarying vec2 vUvThird;\nuniform vec2 uThirdScroll;\nuniform float uThirdTime;')
+			.replace('#include <uv_vertex>', `#include <uv_vertex>\n\tvUvThird = ${entry === 20 ? 'uvSecond' : 'uv'} + uThirdScroll * uThirdTime;`)
+			.replace('#include <project_vertex>', `#include <project_vertex>\n${SECOND_REFLECTION}`);
+		const thirdTexel = entry === 8 ? '' : '\n\tvec4 thirdTexel = texture2D(uThird, vUvThird);';
+		shader.fragmentShader = shader.fragmentShader
+			.replace('#include <common>', '#include <common>\nvarying vec2 vUvSecond;\nvarying vec2 vUvThird;\nuniform sampler2D uSecond;\nuniform sampler2D uThird;\nuniform float uThirdWeight;')
+			.replace('#include <map_fragment>', `vec4 first = texture2D(map, vMapUv);\n\tvec4 second = texture2D(uSecond, vUvSecond);${thirdTexel}\n\tdiffuseColor.rgb *= ${REFLECTED_COLOUR[entry]};`);
+		if (entry === 3) shader.fragmentShader = shader.fragmentShader.replace('#include <opaque_fragment>', 'outgoingLight += thirdTexel.rgb * thirdTexel.a * uThirdWeight;\n\t#include <opaque_fragment>');
+	};
+	material.customProgramCacheKey = () => `${previousKey()}-reflected-${entry}`;
+}
+
+/**
+ * Adds a building's reflection, unlit, by the alpha of its first texture: MapObjEnv, and with tinted MapObjEnvMetal,
+ * which tints it by the first. The sum is of sRGB-encoded colours, as the client's framebuffer has them.
+ */
+function applyShine(material: THREE.MeshLambertMaterial | THREE.MeshBasicMaterial, reflection: THREE.Texture, tinted: boolean): void {
+	const previous = material.onBeforeCompile;
+	const previousKey = material.customProgramCacheKey.bind(material);
+	material.onBeforeCompile = (shader, renderer) => {
+		previous.call(material, shader, renderer);
+		shader.uniforms.uSecond = { value: reflection };
+		shader.vertexShader = shader.vertexShader
+			.replace('#include <common>', '#include <common>\nvarying vec2 vUvSecond;')
+			.replace('#include <project_vertex>', `#include <project_vertex>\n${SECOND_REFLECTION}`);
+		shader.fragmentShader = shader.fragmentShader
+			.replace('#include <common>', '#include <common>\nvarying vec2 vUvSecond;\nuniform sampler2D uSecond;')
+			.replace('#include <opaque_fragment>', `{
+		vec4 first = texture2D(map, vMapUv);
+		vec3 added = sRGBTransferOETF(texture2D(uSecond, vUvSecond)).rgb * first.a${tinted ? ' * sRGBTransferOETF(first).rgb' : ''};
+		vec3 sum = sRGBTransferOETF(vec4(outgoingLight, 1.0)).rgb + added;
+		outgoingLight = mix(sum / 12.92, pow((sum + 0.055) / 1.055, vec3(2.4)), step(0.04045, sum));
+	}
+	#include <opaque_fragment>`);
+	};
+	material.customProgramCacheKey = () => `${previousKey()}-shine${tinted ? '-tinted' : ''}`;
+}
+
+/**
+ * A building's two layers and their reflection, MapObjTwoLayerEnvMetal as far as it can be told (wowdev.wiki gives no
+ * formula and wow.export's mixes the first texture with itself): the second texture over the first on the same
+ * coordinates where the vertices' weight of the first leaves it room, and the third, a reflection of the view, added
+ * unlit by the mixed colour and alpha.
+ */
+function applyEnvMetal(material: THREE.MeshLambertMaterial | THREE.MeshBasicMaterial, second: THREE.Texture, reflection: THREE.Texture): void {
+	const previous = material.onBeforeCompile;
+	const previousKey = material.customProgramCacheKey.bind(material);
+	material.onBeforeCompile = (shader, renderer) => {
+		previous.call(material, shader, renderer);
+		Object.assign(shader.uniforms, { uSecond: { value: second }, uThird: { value: reflection } });
+		shader.vertexShader = shader.vertexShader
+			.replace('#include <common>', '#include <common>\nattribute float layerWeight;\nvarying float vLayerWeight;\nvarying vec2 vUvSecond;')
+			.replace('#include <uv_vertex>', '#include <uv_vertex>\n\tvLayerWeight = layerWeight;')
+			.replace('#include <project_vertex>', `#include <project_vertex>\n${SECOND_REFLECTION}`);
+		shader.fragmentShader = shader.fragmentShader
+			.replace('#include <common>', '#include <common>\nvarying float vLayerWeight;\nvarying vec2 vUvSecond;\nuniform sampler2D uSecond;\nuniform sampler2D uThird;')
+			.replace('#include <map_fragment>', 'vec4 layers = mix(texture2D(uSecond, vMapUv), texture2D(map, vMapUv), vLayerWeight);\n\tdiffuseColor.rgb *= layers.rgb;')
+			.replace('#include <opaque_fragment>', `{
+		vec3 added = sRGBTransferOETF(layers).rgb * layers.a * sRGBTransferOETF(texture2D(uThird, vUvSecond)).rgb;
+		vec3 sum = sRGBTransferOETF(vec4(outgoingLight, 1.0)).rgb + added;
+		outgoingLight = mix(sum / 12.92, pow((sum + 0.055) / 1.055, vec3(2.4)), step(0.04045, sum));
+	}
+	#include <opaque_fragment>`);
+	};
+	material.customProgramCacheKey = () => `${previousKey()}-envmetal`;
+}
+
+/**
+ * Lays a building's second texture over the first on the second texture coordinates, where the vertices' weight of the
+ * first ('layerWeight') leaves it room: MapObjTwoLayerDiffuse, where the second also goes by its own alpha, or with
+ * m.layerOpaque MapObjTwoLayerDiffuseOpaque, where it doesn't.
+ */
+function applyBlendLayer(material: THREE.MeshLambertMaterial | THREE.MeshBasicMaterial, texture: THREE.Texture, m: ModelMaterial): void {
+	const previous = material.onBeforeCompile;
+	const previousKey = material.customProgramCacheKey.bind(material);
+	const cover = m.layerOpaque ? 'second.rgb' : 'mix(diffuseColor.rgb, second.rgb, second.a)';
+	material.onBeforeCompile = (shader, renderer) => {
+		previous.call(material, shader, renderer);
+		shader.uniforms.uSecond = { value: texture };
+		shader.vertexShader = shader.vertexShader
+			.replace('#include <common>', '#include <common>\nattribute vec2 uvSecond;\nattribute float layerWeight;\nvarying vec2 vUvSecond;\nvarying float vLayerWeight;')
+			.replace('#include <uv_vertex>', '#include <uv_vertex>\n\tvUvSecond = uvSecond;\n\tvLayerWeight = layerWeight;');
+		shader.fragmentShader = shader.fragmentShader
+			.replace('#include <common>', '#include <common>\nvarying vec2 vUvSecond;\nvarying float vLayerWeight;\nuniform sampler2D uSecond;')
+			.replace('#include <map_fragment>', `#include <map_fragment>\n\t{\n\t\tvec4 second = texture2D(uSecond, vUvSecond);\n\t\tdiffuseColor.rgb = mix(${cover}, diffuseColor.rgb, vLayerWeight);\n\t}`);
+	};
+	material.customProgramCacheKey = () => `${previousKey()}-layer${m.layerOpaque ? '-opaque' : ''}`;
 }
 
 // Point lights (the torch) are summed first in lights_fragment_begin; snapshot them before the
@@ -152,6 +353,31 @@ uniform float uTime;
 #endif
 `;
 
+// The texture coordinates of a reflection: the view reflected off the surface, put on a sphere map as the game does
+// (wowdev.wiki/M2/.skin). Runs after project_vertex, where mvPosition is the vertex in view space; the normal is the
+// attribute, as MeshBasicMaterial doesn't have the chunks that make one, turned by the bones and the instance.
+const ENVIRONMENT_UV = /* glsl */ `
+#if defined( M2_ENVIRONMENT ) && defined( USE_MAP )
+	{
+		vec3 envNormal = normal;
+		#ifdef M2_SKINNED
+			envNormal = mat3(animSkin) * envNormal;
+		#endif
+		#ifdef USE_INSTANCING
+			envNormal = mat3(modelViewMatrix) * (mat3(instanceMatrix) * envNormal);
+		#else
+			envNormal = mat3(modelViewMatrix) * envNormal;
+		#endif
+		vec3 envReflect = reflect(normalize(mvPosition.xyz), normalize(envNormal));
+		float envScale = 2.0 * length(vec3(envReflect.xy, envReflect.z + 1.0));
+		#ifdef M2_ENVIRONMENT_MASK
+			vMaskUv = vMapUv;
+		#endif
+		vMapUv = envReflect.xy / envScale + 0.5;
+	}
+#endif
+`;
+
 // Blends the bones for this vertex at this instance's point in the loop. Runs first thing in main():
 // three's skin chunks sit inside #ifs in some materials (MeshBasic), so they can't host it.
 const SKIN_BASE = /* glsl */ `
@@ -199,18 +425,32 @@ export function createSkinnedDepthMaterial(skin: SkinUniforms): THREE.MeshDepthM
  * Animates an M2 batch on the GPU: bone skinning from the model's sampled Stand loop (each
  * instance offset by its own phase so copies don't move in step), and steady texture scrolling.
  */
-function applyModelAnimation(material: THREE.MeshLambertMaterial | THREE.MeshBasicMaterial | THREE.MeshDepthMaterial, skin: SkinUniforms | null, uvScroll: [number, number] | null): void {
+function applyModelAnimation(material: THREE.MeshLambertMaterial | THREE.MeshBasicMaterial | THREE.MeshDepthMaterial, skin: SkinUniforms | null, uvScroll: [number, number] | null, environment = false, mask: THREE.Texture | null = null, blend: number = Blend.Opaque): void {
 	const posed = !!skin?.uPoseA;
-	material.defines = { ...(material.defines ?? {}), ...(skin ? { M2_SKINNED: '' } : {}), ...(posed ? { M2_POSED: '' } : {}), ...(uvScroll ? { M2_UV_SCROLL: '' } : {}) };
+	material.defines = { ...(material.defines ?? {}), ...(skin ? { M2_SKINNED: '' } : {}), ...(posed ? { M2_POSED: '' } : {}), ...(uvScroll ? { M2_UV_SCROLL: '' } : {}), ...(environment ? { M2_ENVIRONMENT: '' } : {}), ...(environment && mask ? { M2_ENVIRONMENT_MASK: '' } : {}) };
 	material.onBeforeCompile = (shader) => {
-		Object.assign(shader.uniforms, { uTime: liquidTime, uUvScroll: { value: new THREE.Vector2(...(uvScroll ?? [0, 0])) } }, skin ?? {});
+		Object.assign(shader.uniforms, { uTime: liquidTime, uUvScroll: { value: new THREE.Vector2(...(uvScroll ?? [0, 0])) }, uMask: { value: mask } }, skin ?? {});
 		shader.vertexShader = shader.vertexShader
 			.replace('#include <common>', `#include <common>\n${SKIN_VERTEX_PARS}`)
 			.replace('void main() {', `void main() {\n${SKIN_BASE}`)
 			.replace('#include <skinnormal_vertex>', '#ifdef M2_SKINNED\n\tobjectNormal = mat3(animSkin) * objectNormal;\n#endif')
 			.replace('#include <skinning_vertex>', '#ifdef M2_SKINNED\n\ttransformed = (animSkin * vec4(transformed, 1.0)).xyz;\n#endif')
-			.replace('#include <uv_vertex>', '#include <uv_vertex>\n#if defined( M2_UV_SCROLL ) && defined( USE_MAP )\n\tvMapUv += uUvScroll * uTime;\n#endif');
+			.replace('#include <uv_vertex>', '#include <uv_vertex>\n#if defined( M2_UV_SCROLL ) && defined( USE_MAP )\n\tvMapUv += uUvScroll * uTime;\n#endif')
+			.replace('#include <project_vertex>', `#include <project_vertex>\n${ENVIRONMENT_UV}`);
+		if (mask) {
+			// The reflection shows by what the mask texture lets through at the batch's own coordinates: its alpha, added; its
+			// colour, for the ones that shade the first texture by it, fading to what leaves it as it is (1 for Mod; for Mod2x
+			// half, which the framebuffer blends as the sRGB-encoded value, so it is the linear one that encodes to 0.5).
+			const neutral = blend === Blend.Mod2x ? '0.2140411' : '1.0';
+			const masked = blend === Blend.Mod || blend === Blend.Mod2x
+				? `diffuseColor.rgb = mix(vec3(${neutral}), diffuseColor.rgb, 1.0 - texture2D(uMask, vMaskUv).a);`
+				: 'diffuseColor.a *= 1.0 - texture2D(uMask, vMaskUv).a;';
+			shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 vMaskUv;');
+			shader.fragmentShader = shader.fragmentShader
+				.replace('#include <common>', '#include <common>\nvarying vec2 vMaskUv;\nuniform sampler2D uMask;')
+				.replace('#include <map_fragment>', `#include <map_fragment>\n\t${masked}`);
+		}
 	};
-	material.customProgramCacheKey = () => `m2-anim-${material.type}-${skin ? 1 : 0}-${posed ? 1 : 0}-${uvScroll ? 1 : 0}`;
+	material.customProgramCacheKey = () => `m2-anim-${material.type}-${skin ? 1 : 0}-${posed ? 1 : 0}-${uvScroll ? 1 : 0}-${environment ? 1 : 0}-${environment && mask ? blend : 0}`;
 
 }

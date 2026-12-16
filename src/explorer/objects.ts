@@ -2,11 +2,11 @@ import { BufferAttribute, BufferGeometry } from 'three';
 import { MeshBVH } from 'three-mesh-bvh';
 import type { CascStorage } from '../casc/storage';
 import { chunks } from '../formats/chunks';
-import { Blend, M2_MATERIAL_TWO_SIDED, M2_MATERIAL_UNFOGGED, M2_MATERIAL_UNLIT, parseM2, parseSkin, type M2File, type M2Skin } from '../formats/m2';
+import { addedSecondTexture, Blend, environmentLayer, multipliedSecondTexture, reflectedEntry, M2_MATERIAL_TWO_SIDED, M2_MATERIAL_UNFOGGED, M2_MATERIAL_UNLIT, parseM2, parseSkin, type M2File, type M2Skin, type MultipliedTexture } from '../formats/m2';
 import { ANIM, attachmentPoints, externalSequences, m2Skeleton, sequenceAnimation, skelSkeleton, skinVertex, standAnimation, standPose, type AnimationClip, type AttachmentPoint, type BoneAnimation, type Skeleton } from '../formats/m2Pose';
 import { parseParticleEmitters, type ParticleEmitter } from '../formats/m2Particles';
 import {
-	parseWmoGroup, parseWmoRoot, WMO_GROUP_INTERIOR, WMO_LIQUID_CELL, type WmoGroup, visibleWmoGroups, WMO_MATERIAL_TWO_SIDED, WMO_MATERIAL_UNFOGGED, WMO_MATERIAL_UNLIT, WMO_SHADER_DIFFUSE_EMISSIVE, wmoGlowStrength,
+	parseWmoGroup, parseWmoRoot, WMO_GROUP_INTERIOR, WMO_LIQUID_CELL, type WmoGroup, visibleWmoGroups, WMO_MATERIAL_TWO_SIDED, WMO_MATERIAL_UNFOGGED, WMO_MATERIAL_UNLIT, WMO_SHADER_DIFFUSE_EMISSIVE, wmoGlowStrength, WMO_SHADER_TWO_LAYER_DIFFUSE, WMO_SHADER_TWO_LAYER_DIFFUSE_OPAQUE, wmoLayerAlpha, WMO_SHADER_ENV, WMO_SHADER_ENV_METAL, WMO_SHADER_TWO_LAYER_ENV_METAL, WMO_SHADER_TWO_LAYER_TERRAIN, WMO_TERRAIN_LAYER_SCALE,
 } from '../formats/wmo';
 import type { LiquidKind } from '../formats/mh2o';
 import { TILE_SIZE } from '../formats/adt';
@@ -49,6 +49,36 @@ export interface ModelMaterial {
 	opacity: number;
 	/** Steady texture scroll in texture units per second (fire, lava, waterfalls). */
 	uvScroll?: [number, number];
+	/** Mapped onto the model as a reflection of the view (a sphere map), not by its coordinates: the shine of metal. */
+	environment?: true;
+	/** A reflection that is hidden where this texture (a file ID) is opaque, by its alpha. */
+	maskTexture?: number;
+	/** A second texture (a file ID) multiplied into the first, colour and alpha, on the model's second coordinates (ModelData.uvs2). */
+	multiply?: number;
+	/** The product of `multiply` is doubled (Mod2x). */
+	multiply2x?: true;
+	/** Set when the batch doesn't take both textures' alpha: only the first's, the `multiply` texture's, or neither. */
+	multiplyAlpha?: 'first' | 'second' | 'none';
+	/** Buildings: a second texture (a file ID) shown on the second coordinates where ModelData.layerWeights says so. */
+	layer?: number;
+	/** The `layer` covers the first whole where its weight is none (TwoLayerDiffuseOpaque), not only by its own alpha. */
+	layerOpaque?: true;
+	/** The `multiply` texture is a reflection of the view (a sphere map), not on the second coordinates. */
+	multiplyEnvironment?: true;
+	/** The texture lies on the model's second coordinates (ModelData.uvs2): a layer added there. */
+	secondUv?: true;
+	/** The `multiply` texture lies on the first coordinates, as the first does. */
+	multiplyFirstUv?: true;
+	/** Layers by an entry of the game's shader table (see reflectedEntry): the second texture, a reflection, and the third (file IDs). */
+	reflected?: { entry: 3 | 8 | 9 | 20; second: number; third?: number; weight: number; scroll?: [number, number] };
+	/** Buildings: a reflection (a file ID, as a sphere map of the view) added by the first texture's alpha, tinted by the first where `tinted`. */
+	shine?: { texture: number; tinted?: true };
+	/** Buildings: a second layer and a reflection (file IDs) by ModelData.layerWeights, see WMO_SHADER_TWO_LAYER_ENV_METAL. */
+	envMetal?: { second: number; reflection: number };
+	/** Blended less the more edge-on the surface is seen. */
+	multiplyEdgeFade?: true;
+	/** Steady scroll of the `multiply` texture, as uvScroll is of the first. */
+	multiplyScroll?: [number, number];
 	/** 0xRRGGBB a building's material glows with at night, at full night (lit windows). */
 	nightGlow?: number;
 	/** Never drawn: a building's collision-only triangles, there to be walked on and bumped into. */
@@ -70,6 +100,10 @@ export interface ModelData {
 	positions: Float32Array;
 	normals: Float32Array;
 	uvs: Float32Array;
+	/** Models with a batch that has a material's `multiply` or `layer`: the second texture coordinates. */
+	uvs2?: Float32Array;
+	/** WMOs with a `layer` material: per vertex, how much of the first texture shows (1 all, 0 none). */
+	layerWeights?: Float32Array;
 	/** WMOs: per-vertex baked interior light (linear RGB) and how much to use it (A), or null. */
 	baked: Float32Array | null;
 	indices: Uint32Array;
@@ -260,6 +294,8 @@ interface PreparedM2 {
 	positions: Float32Array;
 	normals: Float32Array;
 	uvs: Float32Array;
+	/** The second texture coordinates. */
+	uvs2: Float32Array;
 	indices: Uint32Array;
 	/** Attachment points by id. */
 	attachments: Map<number, AttachmentPoint>;
@@ -318,6 +354,7 @@ function prepareM2(storage: CascStorage, fdid: number, stand: boolean, file?: Ui
 		const positions = new Float32Array(n * 3);
 		const normals = new Float32Array(n * 3);
 		const uvs = new Float32Array(n * 2);
+		const uvs2 = new Float32Array(n * 2);
 		const v = new DataView(vertices.buffer, vertices.byteOffset, vertices.byteLength);
 		// Bones and sequences in a .skel file of their own (the goblins), else in the model.
 		const skeleton = (m2.skelFdid && storage.status(m2.skelFdid) === 'ok' && skelSkeleton(await storage.readFile(m2.skelFdid), bytes, m2.md20)) || m2Skeleton(bytes, m2.md20);
@@ -348,9 +385,11 @@ function prepareM2(storage: CascStorage, fdid: number, stand: boolean, file?: Ui
 			}
 			uvs[i * 2] = v.getFloat32(o + 32, true);
 			uvs[i * 2 + 1] = v.getFloat32(o + 36, true);
+			uvs2[i * 2] = v.getFloat32(o + 40, true);
+			uvs2[i * 2 + 1] = v.getFloat32(o + 44, true);
 		}
 		return {
-			m2, skin, positions, normals, uvs, indices: Uint32Array.from(skin.indices),
+			m2, skin, positions, normals, uvs, uvs2, indices: Uint32Array.from(skin.indices),
 			// Animated bodies still need the resting frames, for held items' particles.
 			attachments: attachmentPoints(skeleton, bones ?? (animation ? standPose(skeleton, external) : null)), animation, boneIndex, boneWeight,
 			emitters: parseParticleEmitters(bytes, m2.md20, m2.textures.map((t) => t.fdid), skeleton),
@@ -405,6 +444,20 @@ function dressM2(prepared: PreparedM2, options: M2Options) {
 		}
 		// Runtime textures we can't resolve (hair, capes, ...): hide the part rather than draw it grey.
 		if (options.textures && texture && texture.type !== 0 && !options.textures[texture.type]) return;
+		const second = m2.textures[m2.textureCombos[b.textureComboIndex + 1] ?? -1];
+		// An id of 0 names Opaque_Opaque too, but not in the 3.x files (version 264), which name no shader.
+		const multiplied: MultipliedTexture | null = multipliedSecondTexture(b.shaderId, b.textureCount)
+			?? (b.shaderId === 0 && b.textureCount === 2 && m2.version > 264 ? { double: false, alpha: 'none', firstCoordinates: true } : null);
+		const entry = reflectedEntry(b.shaderId, b.textureCount);
+		const third = m2.textures[m2.textureCombos[b.textureComboIndex + 2] ?? -1];
+		const reflected = entry && texture?.type === 0 && second?.type === 0 && (entry === 8 || third?.type === 0) ? {
+			entry,
+			second: second.fdid,
+			third: entry === 8 ? undefined : third.fdid,
+			// Entry 3 scales what the third adds by its texture weight.
+			weight: m2.transparency[b.transparencyIndex + 2] ?? 1,
+			scroll: entry === 8 ? undefined : m2.uvScroll[b.uvAnimationIndex + 2] ?? undefined,
+		} : undefined;
 		batches.push({
 			start: b.indexStart,
 			count: b.indexCount,
@@ -417,8 +470,45 @@ function dressM2(prepared: PreparedM2, options: M2Options) {
 				unfogged: !!(material.flags & M2_MATERIAL_UNFOGGED),
 				opacity,
 				uvScroll: m2.uvScroll[b.uvAnimationIndex] ?? undefined,
+				environment: environmentLayer(b, m2.coordCombos) || multiplied?.firstReflected || undefined,
+				reflected,
+				multiply: multiplied && texture?.type === 0 && second?.type === 0 ? second.fdid : undefined,
+				multiply2x: multiplied?.double && texture?.type === 0 && second?.type === 0 ? true : undefined,
+				multiplyAlpha: multiplied && multiplied.alpha !== 'both' && texture?.type === 0 && second?.type === 0 ? multiplied.alpha : undefined,
+				multiplyEdgeFade: multiplied?.edgeFade && texture?.type === 0 && second?.type === 0 ? true : undefined,
+				// The second texture's transform is the one after the first's.
+				multiplyEnvironment: multiplied?.environment && texture?.type === 0 && second?.type === 0 ? true : undefined,
+				multiplyFirstUv: multiplied?.firstCoordinates && texture?.type === 0 && second?.type === 0 ? true : undefined,
+				multiplyScroll: multiplied && !multiplied.environment ? m2.uvScroll[b.uvAnimationIndex + 1] ?? undefined : undefined,
 			},
 		});
+		// A second texture added to the first, in a batch of the clients that layer two in one (the glow of a mushroom's
+		// cap, the shine of a banner): drawn as the 3.x clients have it, a batch of its own over the first, unlit, added.
+		const glow = second;
+		const added = addedSecondTexture(b.shaderId, b.textureCount);
+		if (added && glow && glow.type === 0) {
+			batches.push({
+				start: b.indexStart,
+				count: b.indexCount,
+				order: b.priorityPlane * 256 + i + 0.5,
+				material: {
+					texture: glow.fdid,
+					blend: added.blend,
+					twoSided: !!(material.flags & M2_MATERIAL_TWO_SIDED),
+					unlit: true,
+					// Shading by a fog-coloured multiplier would lighten the model with distance.
+					unfogged: added.blend !== Blend.Add || !!(material.flags & M2_MATERIAL_UNFOGGED),
+					// The Wgt shaders scale the glow by the second transparency weight.
+					opacity: added.weighted ? (m2.transparency[b.transparencyIndex + 1] ?? 1) * (b.colorIndex >= 0 ? m2.colorAlpha[b.colorIndex] ?? 1 : 1) : opacity,
+					// A reflection's coordinates take no scroll (the client gives them no texture transform); what scrolls
+					// there is the mask, which is the first texture.
+					uvScroll: m2.uvScroll[b.uvAnimationIndex + (added.environment ? 0 : 1)] ?? undefined,
+					environment: added.environment || undefined,
+					secondUv: added.secondCoordinates,
+					maskTexture: added.hiddenByFirst && texture && texture.type === 0 ? texture.fdid : undefined,
+				},
+			});
+		}
 	});
 	return batches;
 }
@@ -459,6 +549,7 @@ export async function loadM2(storage: CascStorage, fdid: number, options: M2Opti
 	const positions = new Float32Array(vertexCount * 3);
 	const normals = new Float32Array(vertexCount * 3);
 	const uvs = new Float32Array(vertexCount * 2);
+	const uvs2 = new Float32Array(vertexCount * 2);
 	const indices = new Uint32Array(indexCount);
 	const boneIndex = animated ? new Uint16Array(vertexCount * 4) : null;
 	const boneWeight = animated ? new Uint8Array(vertexCount * 4) : null;
@@ -486,6 +577,7 @@ export async function loadM2(storage: CascStorage, fdid: number, options: M2Opti
 			}
 		}
 		uvs.set(src.uvs, vbase * 2);
+		uvs2.set(src.uvs2, vbase * 2);
 		if (boneIndex && boneWeight) {
 			if (p.bone < 0 && src.boneIndex && src.boneWeight) {
 				boneIndex.set(src.boneIndex, vbase * 4);
@@ -523,7 +615,7 @@ export async function loadM2(storage: CascStorage, fdid: number, options: M2Opti
 		motion: e.motion && { duration: e.motion.duration, frames: e.motion.frames.map((f) => place(p, f)) },
 	})));
 	return {
-		fdid, positions, normals, uvs, baked: null, indices: packed.indices, batches: mergeBatches(packed.batches),
+		fdid, positions, normals, uvs, uvs2: packed.batches.some((b) => b.material.multiply || b.material.reflected || b.material.secondUv) ? uvs2 : undefined, baked: null, indices: packed.indices, batches: mergeBatches(packed.batches),
 		radius: prepared.m2.bounds.radius || boundingRadius(positions), height: topOf(positions, packed.indices, packed.batches),
 		// The bone data is shared by every look of this model, so it's keyed for reuse on the GPU.
 		animation: anim && boneIndex && boneWeight
@@ -551,6 +643,8 @@ export async function loadWmo(storage: CascStorage, fdid: number, kindOf: (type:
 	const positions = new Float32Array(vertexCount * 3);
 	const normals = new Float32Array(vertexCount * 3);
 	const uvs = new Float32Array(vertexCount * 2);
+	const uvs2 = new Float32Array(vertexCount * 2);
+	const layerWeights = new Float32Array(vertexCount).fill(1);
 	const baked = new Float32Array(vertexCount * 4);
 	// Interior light = baked vertex colour (x2) + the WMO's ambient, in gamma space like the client;
 	// converted to linear to match the rest of the lighting.
@@ -589,6 +683,9 @@ export async function loadWmo(storage: CascStorage, fdid: number, kindOf: (type:
 		positions.set(g.positions, base * 3);
 		if (g.normals.length === count * 3) normals.set(g.normals, base * 3);
 		if (g.uvs.length === count * 2) uvs.set(g.uvs, base * 2);
+		if (g.uvs2.length === count * 2) uvs2.set(g.uvs2, base * 2);
+		const weights = wmoLayerAlpha(g);
+		if (weights) for (let i = 0; i < count; i++) layerWeights[base + i] = weights[i] / 255;
 		// Alpha picks per vertex between baked interior light (1) and normal outdoor lighting (0).
 		if (g.colors && g.flags & WMO_GROUP_INTERIOR) {
 			const [red, green, blue] = light;
@@ -601,6 +698,13 @@ export async function loadWmo(storage: CascStorage, fdid: number, kindOf: (type:
 			}
 		}
 		for (const batch of g.batches) {
+			if (root.materials[batch.material]?.shader === WMO_SHADER_TWO_LAYER_TERRAIN) {
+				for (let i = batch.indexStart; i < batch.indexStart + batch.indexCount; i++) {
+					const v = g.indices[i];
+					uvs2[(base + v) * 2] = g.positions[v * 3] * WMO_TERRAIN_LAYER_SCALE;
+					uvs2[(base + v) * 2 + 1] = g.positions[v * 3 + 1] * WMO_TERRAIN_LAYER_SCALE;
+				}
+			}
 			const list = byMaterial.get(batch.material)!;
 			let at = filled.get(batch.material)!;
 			groupsByMaterial.get(batch.material)!.fill(groupPlace, at / 3, (at + batch.indexCount) / 3);
@@ -647,12 +751,22 @@ export async function loadWmo(storage: CascStorage, fdid: number, kindOf: (type:
 		indexArray.set(list, start);
 		triangleGroups.set(groupsByMaterial.get(materialIndex)!, start / 3);
 		indexCount += list.length;
+		const opaqueLayer = m?.shader === WMO_SHADER_TWO_LAYER_DIFFUSE_OPAQUE || m?.shader === WMO_SHADER_TWO_LAYER_TERRAIN;
+		const layer = m && !root.namedTextures && (opaqueLayer || m.shader === WMO_SHADER_TWO_LAYER_DIFFUSE) ? m.texture2 || undefined : undefined;
 		batches.push({
 			start,
 			count: list.length,
 			order: m && m.blend !== Blend.Opaque && m.blend !== Blend.AlphaKey ? 1 : 0,
 			material: {
 				texture: m && !root.namedTextures ? m.texture : 0,
+				layer,
+				layerOpaque: layer && opaqueLayer ? true : undefined,
+				envMetal: m && !root.namedTextures && m.shader === WMO_SHADER_TWO_LAYER_ENV_METAL && m.texture && m.texture2 && m.texture3
+					? { second: m.texture2, reflection: m.texture3 }
+					: undefined,
+				shine: m && !root.namedTextures && m.texture && m.texture2 && (m.shader === WMO_SHADER_ENV || m.shader === WMO_SHADER_ENV_METAL)
+					? { texture: m.texture2, tinted: m.shader === WMO_SHADER_ENV_METAL ? true : undefined }
+					: undefined,
 				blend: m?.blend ?? 0,
 				twoSided: !!(m && m.flags & WMO_MATERIAL_TWO_SIDED),
 				unlit: !!(m && m.flags & WMO_MATERIAL_UNLIT),
@@ -697,7 +811,7 @@ export async function loadWmo(storage: CascStorage, fdid: number, kindOf: (type:
 		})),
 	}));
 	return {
-		fdid, positions, normals, uvs, baked, indices: indexArray, bvh: indexArray.length && !deferBvh ? buildBvh(positions, indexArray) : undefined, batches, radius: boundingRadius(positions), height: topOf(positions), doodadSets,
+		fdid, positions, normals, uvs, ...(batches.some((b) => b.material.layer || b.material.envMetal) && { uvs2, layerWeights }), baked, indices: indexArray, bvh: indexArray.length && !deferBvh ? buildBvh(positions, indexArray) : undefined, batches, radius: boundingRadius(positions), height: topOf(positions), doodadSets,
 		liquids: buildWmoLiquids(groups, (root.flags & WMO_LIQUID_TYPE_IDS) !== 0, kindOf),
 		areas: {
 			wmoId: root.wmoId,

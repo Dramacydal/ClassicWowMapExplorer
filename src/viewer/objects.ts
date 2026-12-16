@@ -567,7 +567,7 @@ export class ObjectManager {
 			return;
 		}
 		const start = performance.now();
-		entry.textures = [...new Set([...data.batches.map((b) => b.material.texture), ...(data.emitters ?? []).map((e) => e.texture)].filter((t) => t))];
+		entry.textures = [...new Set([...data.batches.flatMap((b) => [b.material.texture, b.material.maskTexture ?? 0, b.material.multiply ?? b.material.layer ?? b.material.reflected?.second ?? 0, b.material.reflected?.third ?? 0, b.material.shine?.texture ?? 0, b.material.envMetal?.second ?? 0, b.material.envMetal?.reflection ?? 0]), ...(data.emitters ?? []).map((e) => e.texture)].filter((t) => t))];
 		const textures = await this.textures.acquire(entry.textures);
 		entry.emitters = (data.emitters ?? []).flatMap((def) => {
 			const texture = textures.get(def.texture);
@@ -578,6 +578,8 @@ export class ObjectManager {
 		geometry.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
 		geometry.setAttribute('normal', new THREE.BufferAttribute(data.normals, 3));
 		geometry.setAttribute('uv', new THREE.BufferAttribute(data.uvs, 2));
+		if (data.uvs2) geometry.setAttribute('uvSecond', new THREE.BufferAttribute(data.uvs2, 2));
+		if (data.layerWeights) geometry.setAttribute('layerWeight', new THREE.BufferAttribute(data.layerWeights, 1));
 		if (data.baked) geometry.setAttribute('baked', new THREE.BufferAttribute(data.baked, 4));
 		let skin: SkinUniforms | null = null;
 		if (data.animation) {
@@ -600,7 +602,7 @@ export class ObjectManager {
 		entry.footstep = data.footstep ?? 0;
 		entry.materials = batches.map((b, i) => {
 			geometry.addGroup(b.start, b.count, i);
-			return this.acquireMaterial(entry.kind === 'wmo', b.material, textures.get(b.material.texture) ?? null, !!data.baked, skin);
+			return this.acquireMaterial(entry.kind === 'wmo', b.material, textures.get(b.material.texture) ?? null, !!data.baked, skin, textures.get(b.material.maskTexture ?? 0) ?? null, textures.get(b.material.multiply ?? b.material.layer ?? b.material.reflected?.second ?? b.material.shine?.texture ?? b.material.envMetal?.second ?? 0) ?? null, textures.get(b.material.reflected?.third ?? b.material.envMetal?.reflection ?? 0) ?? null);
 		});
 		geometry.computeBoundingSphere();
 		if (data.bvh) {
@@ -653,7 +655,7 @@ export class ObjectManager {
 		entry.radius = data.radius;
 		// Its true size is known now: near after all, its structure is built straight away.
 		if (entry.pendingBvh && this.withinBvhReach(entry)) void this.buildBvh(entry);
-		entry.data = { ...data, positions: new Float32Array(0), normals: new Float32Array(0), uvs: new Float32Array(0), baked: null, indices: new Uint32Array(0), liquids: [], animation: undefined };
+		entry.data = { ...data, positions: new Float32Array(0), normals: new Float32Array(0), uvs: new Float32Array(0), uvs2: undefined, layerWeights: undefined, baked: null, indices: new Uint32Array(0), liquids: [], animation: undefined };
 		entry.state = 'ready';
 		entry.dirty = true;
 		for (const fn of entry.onReady.splice(0)) fn(entry);
@@ -978,9 +980,9 @@ export class ObjectManager {
 		for (const material of this.glowing) setNightGlow(material, strength);
 	}
 
-	private acquireMaterial(building: boolean, m: ModelMaterial, texture: THREE.Texture | null, baked: boolean, skin: SkinUniforms | null): THREE.Material {
+	private acquireMaterial(building: boolean, m: ModelMaterial, texture: THREE.Texture | null, baked: boolean, skin: SkinUniforms | null, mask: THREE.Texture | null = null, multiply: THREE.Texture | null = null, third: THREE.Texture | null = null): THREE.Material {
 		const create = () => {
-			const material = createModelMaterial(m, texture, baked, skin);
+			const material = createModelMaterial(m, texture, baked, skin, mask, multiply, third);
 			if (m.nightGlow) {
 				this.glowing.add(material);
 				setNightGlow(material, this.nightGlow);
@@ -991,7 +993,7 @@ export class ObjectManager {
 		};
 		if (skin || m.uvScroll || m.collision) return create();
 		// Everything createModelMaterial (and applyWalkable) goes by.
-		const key = `${building ? 1 : 0}:${texture?.id ?? 0}:${baked ? 1 : 0}:${m.blend}:${m.twoSided ? 1 : 0}:${m.unlit ? 1 : 0}:${m.unfogged ? 1 : 0}:${m.opacity}:${m.nightGlow ?? 0}`;
+		const key = `${building ? 1 : 0}:${texture?.id ?? 0}:${baked ? 1 : 0}:${m.blend}:${m.twoSided ? 1 : 0}:${m.unlit ? 1 : 0}:${m.unfogged ? 1 : 0}:${m.opacity}:${m.nightGlow ?? 0}:${m.environment ? 1 : 0}:${mask?.id ?? 0}:${multiply?.id ?? 0}:${m.multiply2x ? 1 : 0}${m.multiplyAlpha ?? ''}${m.multiplyEdgeFade ? 'f' : ''}${m.multiplyEnvironment ? 'e' : ''}${m.multiplyFirstUv ? '1' : ''}${m.secondUv ? '2' : ''}:${m.envMetal ? `E${third?.id ?? 0}` : ''}:${m.shine ? (m.shine.tinted ? 'T' : 'S') : ''}:${m.reflected ? `${m.reflected.entry},${third?.id ?? 0},${m.reflected.weight},${m.reflected.scroll ?? ''}` : ''}${m.layer ? (m.layerOpaque ? 'o' : 'l') : ''}:${m.multiplyScroll ?? ''}`;
 		let shared = this.sharedMaterials.get(key);
 		if (!shared) {
 			shared = { material: create(), refs: 0 };
