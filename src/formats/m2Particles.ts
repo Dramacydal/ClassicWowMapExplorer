@@ -130,6 +130,11 @@ export interface ParticleEmitter {
 	layers?: ParticleLayers;
 	/** Tail particles (streaks back along their motion): the tail's length in seconds of travel. */
 	tail?: number;
+	/**
+	 * Twinkling, where the emitter has it: `speed` times a second each particle is shown with this chance, at a size
+	 * between these multiples of its own.
+	 */
+	twinkle?: { speed: number; percent: number; min: number; max: number };
 }
 
 /**
@@ -190,6 +195,10 @@ export function parseParticleEmitters(bytes: Uint8Array, md20: number, textureFd
 		}
 		return { times, values };
 	};
+
+	// Left out where it changes nothing, or names no size at all.
+	const twinkleOf = (speed: number, percent: number, min: number, max: number) =>
+		max > 0 && (percent < 1 || min !== 1 || max !== 1) ? { twinkle: { speed, percent, min, max } } : {};
 
 	const out: ParticleEmitter[] = [];
 	const zSources = extendedZSources(bytes);
@@ -255,6 +264,7 @@ export function parseParticleEmitters(bytes: Uint8Array, md20: number, textureFd
 			...(flags & TAIL_STYLE && !(flags & HEAD_STYLE) && { tail: f32(o + 0x15c) }),
 			...(flags & MULTI_TEXTURE && { layers: readLayers(o, flags, rawTexture) }),
 			randomCell: !!(flags & RANDOM_TEXTURE_CELL),
+			...twinkleOf(f32(o + 0x160), f32(o + 0x164), f32(o + 0x168), f32(o + 0x16c)),
 			drag: f32(o + 0x174),
 			baseSpin: f32(o + 0x178),
 			baseSpinVary: f32(o + 0x17c),

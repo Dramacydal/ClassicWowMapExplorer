@@ -33,7 +33,7 @@ interface Particle {
 	vx: number; vy: number; vz: number;
 	age: number;
 	life: number;
-	/** Instance scale times the particle's own size variation. */
+	/** The particle's own size variation. */
 	size: number;
 	/** What scales the height, as size does the width. */
 	sizeY: number;
@@ -46,6 +46,8 @@ interface Particle {
 	/** Multi-texture particles: where the two further layers start, and how they drift. */
 	uv?: [number, number, number, number];
 	uvDrift?: [number, number, number, number];
+	/** Where in its twinkling this particle starts. */
+	seed: number;
 	def: ParticleEmitter;
 	/** For an emitter that moves its particles with it: how it moved this frame. */
 	anchor?: { delta: THREE.Matrix4 };
@@ -197,10 +199,26 @@ const SPHERE_UPWARDS = 0x100;
 /** Emitter flag: a tail is no longer than the particle's age (ClampTailToAge). */
 const CLAMP_TAIL_TO_AGE = 0x400;
 
-/** A new particle's scales of its width and height. */
-function sizes(def: ParticleEmitter, scale: number): { size: number; sizeY: number } {
-	const size = scale * (1 + rand(def.scaleVary));
-	return { size, sizeY: def.scaleVaryY === undefined ? size : scale * (1 + rand(def.scaleVaryY)) };
+/** What a twinkling particle's size is multiplied by now: nothing (0) in the steps it isn't shown. */
+function twinkleScale(def: ParticleEmitter, p: { age: number; seed: number }): number {
+	const t = def.twinkle;
+	if (!t) return 1;
+	// A number in 0-1 that stays the same through a step.
+	const random = (n: number) => {
+		const x = Math.sin(n * 12.9898) * 43758.5453;
+		return x - Math.floor(x);
+	};
+	const step = Math.floor(p.age * t.speed + p.seed);
+	return random(step) > t.percent ? 0 : t.min + (t.max - t.min) * random(step + 0.5);
+}
+
+/**
+ * A new particle's scales of its width and height. The model's own scale plays no part: a door placed at 0.7 has its
+ * sparks at their full size in the game.
+ */
+function sizes(def: ParticleEmitter): { size: number; sizeY: number } {
+	const size = 1 + rand(def.scaleVary);
+	return { size, sizeY: def.scaleVaryY === undefined ? size : 1 + rand(def.scaleVaryY) };
 }
 
 function createMaterial(blend: number, cols: number, rows: number, layers?: ParticleEmitter['layers']): THREE.ShaderMaterial {
@@ -425,7 +443,7 @@ export class ParticleSystem {
 				vz: m[2] * vx + m[6] * vy + m[10] * vz,
 				age: 0,
 				life: def.life * (1 + rand(def.lifeVary)),
-				...sizes(def, scale),
+				...sizes(def),
 				gravity: def.gravity * scale,
 				// The matrix carries the model's scale, as `scale` does for the gravity.
 				drift: def.drift && [0, 1, 2].map((r) => m[r] * def.drift![0] + m[4 + r] * def.drift![1]) as [number, number, number],
@@ -436,6 +454,7 @@ export class ParticleSystem {
 					uvDrift: def.layers.drift.map((d, k) => d + Math.random() * def.layers!.driftRange[k]) as [number, number, number, number],
 				}),
 				cell: def.randomCell ? Math.floor(Math.random() * cells) : 0,
+				seed: Math.random() * 1000,
 				def,
 				anchor: state.anchors?.[i],
 			});
@@ -480,10 +499,11 @@ export class ParticleSystem {
 			color[n * 4 + 1] = lifeValue(def.color, t, 3, 1, 1);
 			color[n * 4 + 2] = lifeValue(def.color, t, 3, 2, 1);
 			color[n * 4 + 3] = lifeValue(def.alpha, t, 1, 0, 1);
-			shape[n * 4] = lifeValue(def.scale, t, 2, 0, 1) * p.size;
+			const twinkle = twinkleScale(def, p);
+			shape[n * 4] = lifeValue(def.scale, t, 2, 0, 1) * p.size * twinkle;
 			shape[n * 4 + 1] = p.angle;
 			const cells = def.rows * def.cols;
-			shape[n * 4 + 3] = lifeValue(def.scale, t, 2, 1, 1) * p.sizeY;
+			shape[n * 4 + 3] = lifeValue(def.scale, t, 2, 1, 1) * p.sizeY * twinkle;
 			shape[n * 4 + 2] = def.cell.times.length ? Math.min(cells - 1, Math.floor(lifeValue(def.cell, t, 1, 0, 0))) : p.cell;
 			n++;
 		}
