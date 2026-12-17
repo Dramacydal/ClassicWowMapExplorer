@@ -508,10 +508,12 @@ export class ParticleSystem {
 				// Only the fraction counts, which keeps the floats fine-grained.
 				for (let k = 0; k < 4; k++) layerUv[n * 4 + k] = (p.uv[k] + p.uvDrift![k] * p.age) % 1;
 			}
-			color[n * 4] = lifeValue(def.color, t, 3, 0, 1);
-			color[n * 4 + 1] = lifeValue(def.color, t, 3, 1, 1);
-			color[n * 4 + 2] = lifeValue(def.color, t, 3, 2, 1);
-			color[n * 4 + 3] = lifeValue(def.alpha, t, 1, 0, 1);
+			// The emitter's multipliers go on before the colour is made linear, as the client's go on encoded values.
+			const bright = def.colorMult ?? 1;
+			color[n * 4] = lifeValue(def.color, t, 3, 0, 1) * bright;
+			color[n * 4 + 1] = lifeValue(def.color, t, 3, 1, 1) * bright;
+			color[n * 4 + 2] = lifeValue(def.color, t, 3, 2, 1) * bright;
+			color[n * 4 + 3] = lifeValue(def.alpha, t, 1, 0, 1) * (def.alphaMult ?? 1);
 			const twinkle = twinkleScale(def, p);
 			shape[n * 4] = lifeValue(def.scale, t, 2, 0, 1) * p.size * twinkle;
 			shape[n * 4 + 1] = p.angle;

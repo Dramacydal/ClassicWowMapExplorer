@@ -43,17 +43,17 @@ export function fixed69(v: number): number {
 const HEAD_STYLE = 0x20000;
 const TAIL_STYLE = 0x40000;
 /**
- * The EXP2 chunk's zSource of each emitter, or null without the chunk. It stands in for the emitter's own zSource
- * track, which holds a filler (255) in files that have it.
+ * What the EXP2 chunk adds to each emitter, or null without the chunk: its zSource, which stands in for the emitter's
+ * own track (a filler, 255, in files that have the chunk), and what its particles' colour and alpha are multiplied by.
  */
-function extendedZSources(bytes: Uint8Array): number[] | null {
+function extendedEmitters(bytes: Uint8Array): { zSource: number; colorMult: number; alphaMult: number }[] | null {
 	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 	for (const c of chunks(bytes)) {
 		if (c.id !== 'EXP2' && c.id !== '2PXE') continue;
 		const count = view.getUint32(c.offset, true);
 		const at = c.offset + view.getUint32(c.offset + 4, true);
 		// M2ExtendedParticle: zSource, colorMult, alphaMult and the alpha cutoff's two arrays.
-		return Array.from({ length: count }, (_, i) => view.getFloat32(at + i * 28, true));
+		return Array.from({ length: count }, (_, i) => ({ zSource: view.getFloat32(at + i * 28, true), colorMult: view.getFloat32(at + i * 28 + 4, true), alphaMult: view.getFloat32(at + i * 28 + 8, true) }));
 	}
 	return null;
 }
@@ -130,6 +130,9 @@ export interface ParticleEmitter {
 	layers?: ParticleLayers;
 	/** Tail particles (streaks back along their motion): the tail's length in seconds of travel. */
 	tail?: number;
+	/** What the particle shader multiplies a particle's colour and alpha by (1 where not named). */
+	colorMult?: number;
+	alphaMult?: number;
 	/**
 	 * Twinkling, where the emitter has it: `speed` times a second each particle is shown with this chance, at a size
 	 * between these multiples of its own.
@@ -200,8 +203,14 @@ export function parseParticleEmitters(bytes: Uint8Array, md20: number, textureFd
 	const twinkleOf = (speed: number, percent: number, min: number, max: number) =>
 		max > 0 && (percent < 1 || min !== 1 || max !== 1) ? { twinkle: { speed, percent, min, max } } : {};
 
+	// Left out where they change nothing.
+	const multipliers = (more?: { colorMult: number; alphaMult: number }) => ({
+		...(more && more.colorMult > 0 && more.colorMult !== 1 && { colorMult: more.colorMult }),
+		...(more && more.alphaMult > 0 && more.alphaMult !== 1 && { alphaMult: more.alphaMult }),
+	});
+
 	const out: ParticleEmitter[] = [];
-	const zSources = extendedZSources(bytes);
+	const extended = extendedEmitters(bytes);
 	/** The layers past the first: texture indices of 5 bits each, scales of int8/32 at 0x2c, drifts past the old struct. */
 	const readLayers = (o: number, flags: number, field: number): ParticleLayers | undefined => {
 		const textures: [number, number] = [textureFdids[(field >> 5) & 0x1f] ?? 0, textureFdids[(field >> 10) & 0x1f] ?? 0];
@@ -252,7 +261,8 @@ export function parseParticleEmitters(bytes: Uint8Array, md20: number, textureFd
 			rate,
 			areaLength: trackAverage(o + 0xc8, 4, f32, 0),
 			areaWidth: trackAverage(o + 0xdc, 4, f32, 0),
-			zSource: zSources?.[i] ?? trackAverage(o + 0xf0, 4, f32, 0),
+			zSource: extended?.[i]?.zSource ?? trackAverage(o + 0xf0, 4, f32, 0),
+			...multipliers(extended?.[i]),
 			color: lifeKeys(o + 0x104, 3, 12, f32, 255),
 			alpha: lifeKeys(o + 0x114, 1, 2, (a) => view.getInt16(a, true), 32767),
 			// A particle's half width and half height over its life.
