@@ -444,12 +444,12 @@ export class Character {
 			uPoseMix: { value: 0 },
 		};
 		const onBody = (data.emitters ?? []).filter((e) => e.bone !== undefined);
-		const ids = [...new Set([...data.batches.map((b) => b.material.texture), ...onBody.map((e) => e.texture)].filter((t) => t))];
+		const ids = [...new Set([...data.batches.flatMap((b) => [b.material.texture, b.material.glint?.texture ?? 0]), ...onBody.map((e) => e.texture)].filter((t) => t))];
 		const textures = await this.textures.acquire(ids);
 		const batches = [...data.batches].sort((x, y) => x.order - y.order);
 		const materials = batches.map((b, i) => {
 			geometry.addGroup(b.start, b.count, i);
-			return createModelMaterial(b.material, textures.get(b.material.texture) ?? null, false, skin);
+			return createModelMaterial(b.material, textures.get(b.material.texture) ?? null, false, skin, null, textures.get(b.material.glint?.texture ?? 0) ?? null);
 		});
 		const mesh = new THREE.Mesh(geometry, materials);
 		// The bones move it outside the bind pose's bounds.

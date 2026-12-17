@@ -97,6 +97,11 @@ export interface ModelMaterial {
 	 * reflection's brightness Mod_AddAlpha_Alpha): the reflected texture, a file ID. Only where the alpha matters.
 	 */
 	alphaSum?: { texture: number; byColour?: true };
+	/**
+	 * A model's reflection added to this surface itself, as the client's combiners shaders do (see glintOf): the
+	 * reflected texture (a file ID) by its alpha times `weight`, or `whole`; `hidden` where the first texture is opaque.
+	 */
+	glint?: { texture: number; weight: number; hidden?: true; whole?: true };
 	/** An added layer that takes its texture's colour whole, whatever its alpha. */
 	addWhole?: true;
 	/**
@@ -567,7 +572,16 @@ function dressM2(prepared: PreparedM2, options: M2Options) {
 		// cap, the shine of a banner): drawn as the 3.x clients have it, a batch of its own over the first, unlit, added.
 		const glow = second;
 		const weighted = weigh(b.transparencyIndex + 1);
-		if (added && glow && glow.type === 0) {
+		// A reflection over a surface that isn't blended is part of the surface: added after its lighting, on encoded
+		// colours. A batch of its own would add it on linear ones, far weaker over anything bright.
+		const sheen = added && added.environment && added.blend === Blend.Add && glow && glow.type === 0
+			&& (material.blend === Blend.Opaque || material.blend === Blend.AlphaKey) && !(added.weighted && weighted.fading);
+		if (sheen) {
+			const surface = batches[batches.length - 1].material;
+			if (added.alphaSum && material.blend !== Blend.Opaque) surface.alphaSum = { texture: glow.fdid, byColour: added.alphaSum === 'byColour' || undefined };
+			const weight = added.weighted ? m2.transparency[b.transparencyIndex + 1] ?? 1 : 1;
+			if (weight > 0.01) surface.glint = { texture: glow.fdid, weight, hidden: (added.hiddenByFirst && texture?.type === 0) || undefined, whole: added.whole };
+		} else if (added && glow && glow.type === 0) {
 			// The batch just made is the first layer; cut out or blended, its alpha is the two textures' together.
 			if (added.alphaSum && material.blend !== Blend.Opaque) batches[batches.length - 1].material.alphaSum = { texture: glow.fdid, byColour: added.alphaSum === 'byColour' || undefined };
 			batches.push({

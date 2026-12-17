@@ -130,6 +130,7 @@ export function createModelMaterial(m: ModelMaterial, texture: THREE.Texture | n
 			material.blendDst = m.blend === Blend.Mod2x ? THREE.SrcColorFactor : THREE.ZeroFactor;
 			break;
 	}
+	if (m.glint && multiply) applyGlint(material, multiply, m.glint);
 	if (m.addWhole) applyWholeTexture(material);
 	if (m.secondUv) applySecondCoordinates(material);
 	if (multiply && m.alphaSum) applyAlphaSum(material, multiply, !!m.alphaSum.byColour);
@@ -137,7 +138,8 @@ export function createModelMaterial(m: ModelMaterial, texture: THREE.Texture | n
 	else if (multiply && third && m.envMetal) applyEnvMetal(material, multiply, third);
 	else if (multiply && m.shine) applyShine(material, multiply, !!m.shine.tinted);
 	else if (multiply && m.reflected) applyReflectedLayers(material, multiply, third, m.reflected);
-	else if (multiply) (m.layer ? applyBlendLayer : applySecondLayer)(material, multiply, m);
+	// A glint's texture comes in the same slot, and is added above rather than multiplied in.
+	else if (multiply && !m.glint) (m.layer ? applyBlendLayer : applySecondLayer)(material, multiply, m);
 	if (m.moving) applyUvMotion(material, m.moving);
 	if (m.blend === Blend.BlendAdd) applyPremultipliedFog(material);
 	if (material.transparent || m.unlit) setNoShadow(material);
@@ -175,6 +177,32 @@ function applyAlphaSum(material: THREE.MeshLambertMaterial | THREE.MeshBasicMate
 			.replace('#include <map_fragment>', `#include <map_fragment>\n\t{\n\t\tvec4 plus = texture2D(uPlus, vUvPlus);\n\t\tdiffuseColor.a = min(diffuseColor.a + plus.a${weight} * opacity, 1.0);\n\t}`);
 	};
 	material.customProgramCacheKey = () => `${previousKey()}-alphasum${byColour ? '-colour' : ''}`;
+}
+
+/**
+ * Adds a reflection to the surface after its lighting, summed on encoded colours: the specular of the client's
+ * combiners shaders (Opaque_AddAlpha and the like), checked against the game on the Magni diamond of Ironforge.
+ */
+function applyGlint(material: THREE.MeshLambertMaterial | THREE.MeshBasicMaterial, texture: THREE.Texture, glint: NonNullable<ModelMaterial['glint']>): void {
+	const previous = material.onBeforeCompile;
+	const previousKey = material.customProgramCacheKey.bind(material);
+	const by = `${glint.whole ? '' : ' * reflected.a'}${glint.hidden ? ' * (1.0 - texture2D(map, vMapUv).a)' : ''}`;
+	material.onBeforeCompile = (shader, renderer) => {
+		previous.call(material, shader, renderer);
+		Object.assign(shader.uniforms, { uGlint: { value: texture }, uGlintWeight: { value: glint.weight } });
+		shader.vertexShader = shader.vertexShader
+			.replace('#include <common>', '#include <common>\nvarying vec2 vGlint;')
+			.replace('#include <project_vertex>', `#include <project_vertex>\n${SECOND_REFLECTION.replace('vUvSecond', 'vGlint')}`);
+		shader.fragmentShader = shader.fragmentShader
+			.replace('#include <common>', '#include <common>\nvarying vec2 vGlint;\nuniform sampler2D uGlint;\nuniform float uGlintWeight;')
+			.replace('#include <opaque_fragment>', `{
+		vec4 reflected = texture2D(uGlint, vGlint);
+		vec3 sum = sRGBTransferOETF(vec4(outgoingLight, 1.0)).rgb + sRGBTransferOETF(reflected).rgb * uGlintWeight${by};
+		outgoingLight = mix(sum / 12.92, pow((sum + 0.055) / 1.055, vec3(2.4)), step(0.04045, sum));
+	}
+	#include <opaque_fragment>`);
+	};
+	material.customProgramCacheKey = () => `${previousKey()}-glint${glint.whole ? '-whole' : ''}${glint.hidden ? '-hidden' : ''}`;
 }
 
 /** Fog for a colour that is added whole (BlendAdd): only as much of the fog's own colour as the surface covers. */
