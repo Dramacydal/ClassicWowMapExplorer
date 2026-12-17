@@ -540,7 +540,8 @@ function dressM2(prepared: PreparedM2, options: M2Options) {
 				texture: !texture ? 0 : texture.type === 0 ? texture.fdid : options.textures?.[texture.type] ?? 0,
 				blend: material.blend,
 				twoSided: !!(material.flags & M2_MATERIAL_TWO_SIDED),
-				unlit: !!(material.flags & M2_MATERIAL_UNLIT),
+				// The client lights no model's Mod or Mod2x, whatever its flag says (wowdev.wiki/M2/Rendering, Lighting Modes).
+				unlit: !!(material.flags & M2_MATERIAL_UNLIT) || material.blend === Blend.Mod || material.blend === Blend.Mod2x,
 				unfogged: !!(material.flags & M2_MATERIAL_UNFOGGED),
 				opacity,
 				tint,
