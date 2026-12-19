@@ -43,6 +43,17 @@ export function wmoLayerAlpha(group: Pick<WmoGroup, 'flags' | 'colors' | 'colors
 	return colors && Uint8Array.from({ length: colors.length / 4 }, (_, i) => colors[i * 4 + 3]);
 }
 
+/**
+ * The material shaders (MOMT) of the client's uber shader that lay a reflection and a mask over the first texture
+ * (MapObjMaskedEnvMetal 11, MapObjEnvMetalEmissive 12, MapObjAdditiveMaskedEnvMetal 17; the second texture a
+ * reflection of the view, the third on the second coordinates, weighed by the second vertex colours' alpha), and the
+ * two diffuse layers whose second glows where the first isn't (MapObjTwoLayerDiffuseEmissive 15).
+ */
+export const WMO_SHADER_MASKED_ENV_METAL = 11;
+export const WMO_SHADER_ENV_METAL_EMISSIVE = 12;
+export const WMO_SHADER_TWO_LAYER_DIFFUSE_EMISSIVE = 15;
+export const WMO_SHADER_ADDITIVE_MASKED_ENV_METAL = 17;
+
 /** The material shader (MOMT) whose second texture glows: MapObjDiffuseEmissive, the windows of Orgrimmar. */
 export const WMO_SHADER_DIFFUSE_EMISSIVE = 9;
 

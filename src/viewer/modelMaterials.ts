@@ -139,6 +139,7 @@ export function createModelMaterial(m: ModelMaterial, texture: THREE.Texture | n
 	if (m.edgeFade && material.transparent) applyEdgeFade(material);
 	if (m.secondUv) applySecondCoordinates(material);
 	if (m.crossfade && parallax?.every(Boolean)) applyCrossfade(material, parallax as THREE.Texture[], m.crossfade);
+	else if (m.wmoLayers && parallax?.every(Boolean)) applyBuildingLayers(material, parallax as THREE.Texture[], m.wmoLayers.shader);
 	else if (multiply && m.alphaSum) applyAlphaSum(material, multiply, !!m.alphaSum.byColour);
 	else if (parallax?.every(Boolean)) applyParallax(material, parallax as THREE.Texture[]);
 	else if (multiply && third && m.envMetal) applyEnvMetal(material, multiply, third);
@@ -162,6 +163,51 @@ function applyWholeTexture(material: THREE.MeshLambertMaterial | THREE.MeshBasic
 		shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', '#ifdef USE_MAP\n\tdiffuseColor.rgb *= texture2D(map, vMapUv).rgb;\n#endif');
 	};
 	material.customProgramCacheKey = () => `${previousKey()}-whole`;
+}
+
+/**
+ * The colours of the client's uber shader for a building's material shaders 11, 12, 15 and 17, from its disassembly
+ * (t0 the material's texture, t1 the second, t2 the third, w the second vertex colours' alpha), as the surface's lit
+ * colour and what it adds unlit. The reflection and the doubling are on encoded colours, as in the entries of the model
+ * shaders (the doubled product of t0 and t1 is t0 * t1 / 0.2140411 here); the sum is encoded too.
+ *   11 mix(mix(2 t0 t1, t2, sat(t2.a w)), t0, t0.a)
+ *   12 t0, and adds t0.a t0 t1 + t2.a w t2
+ *   15 mix((1 - t1.a) t1, t0, w), and adds (1 - w) t1.a t1
+ *   17 mix(2 t0 t1 + t2 sat(t2.a w), t0, t0.a)
+ */
+const BUILDING_LAYER_COLOURS: Record<11 | 12 | 15 | 17, { diffuse: string; added?: string }> = {
+	11: { diffuse: 'mix(mix(t0.rgb * t1.rgb / 0.2140411, t2.rgb, clamp(t2.a * vLayerWeight, 0.0, 1.0)), t0.rgb, t0.a)' },
+	12: { diffuse: 't0.rgb', added: 't0.a * t0.rgb * t1.rgb + t2.a * vLayerWeight * t2.rgb' },
+	15: { diffuse: 'mix((1.0 - t1.a) * t1.rgb, t0.rgb, vLayerWeight)', added: '(1.0 - vLayerWeight) * t1.a * t1.rgb' },
+	17: { diffuse: 'mix(t0.rgb * t1.rgb / 0.2140411 + t2.rgb * clamp(t2.a * vLayerWeight, 0.0, 1.0), t0.rgb, t0.a)' },
+};
+
+/**
+ * A building's uber shaders 11, 12, 15 and 17 (see BUILDING_LAYER_COLOURS). The second texture of 11, 12 and 17 is a
+ * reflection of the view (the client's formula), the third and, for 15, the second lie on the second coordinates.
+ */
+function applyBuildingLayers(material: THREE.MeshLambertMaterial | THREE.MeshBasicMaterial, [second, third]: THREE.Texture[], shader: 11 | 12 | 15 | 17): void {
+	const previous = material.onBeforeCompile;
+	const previousKey = material.customProgramCacheKey.bind(material);
+	const reflected = shader !== 15;
+	const { diffuse, added } = BUILDING_LAYER_COLOURS[shader];
+	material.onBeforeCompile = (shader_, renderer) => {
+		previous.call(material, shader_, renderer);
+		Object.assign(shader_.uniforms, { uLayerOne: { value: second }, uLayerTwo: { value: third ?? null } });
+		shader_.vertexShader = shader_.vertexShader
+			.replace('#include <common>', '#include <common>\nattribute vec2 uvSecond;\nattribute float layerWeight;\nvarying vec2 vUvSecond;\nvarying vec2 vUvOne;\nvarying float vLayerWeight;')
+			.replace('#include <uv_vertex>', `#include <uv_vertex>\n\tvUvSecond = uvSecond;\n\tvLayerWeight = layerWeight;`)
+			.replace('#include <project_vertex>', `#include <project_vertex>\n${reflected ? SECOND_REFLECTION.replace('vUvSecond', 'vUvOne') : '\tvUvOne = uvSecond;'}`);
+		shader_.fragmentShader = shader_.fragmentShader
+			.replace('#include <common>', '#include <common>\nvarying vec2 vUvSecond;\nvarying vec2 vUvOne;\nvarying float vLayerWeight;\nuniform sampler2D uLayerOne;\nuniform sampler2D uLayerTwo;')
+			.replace('#include <map_fragment>', `vec4 t0 = texture2D(map, vMapUv);
+	vec4 t1 = texture2D(uLayerOne, vUvOne);
+	${reflected ? 'vec4 t2 = texture2D(uLayerTwo, vUvSecond);' : ''}
+	diffuseColor.rgb *= ${diffuse};
+	${shader === 15 ? 'diffuseColor.a *= t0.a;' : ''}`);
+		if (added) shader_.fragmentShader = shader_.fragmentShader.replace('#include <opaque_fragment>', addEncoded(`sRGBTransferOETF(vec4(${added}, 1.0)).rgb`));
+	};
+	material.customProgramCacheKey = () => `${previousKey()}-buildinglayers-${shader}`;
 }
 
 /**

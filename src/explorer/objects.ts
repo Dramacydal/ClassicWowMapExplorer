@@ -6,7 +6,7 @@ import { addedSecondTexture, Blend, crossfadeEntry, edgeFadedEntry, environmentL
 import { ANIM, attachmentPoints, billboardBones, externalSequences, m2Skeleton, sequenceAnimation, skelSkeleton, skinVertex, standAnimation, standPose, type AnimationClip, type AttachmentPoint, type BoneAnimation, type Skeleton } from '../formats/m2Pose';
 import { parseParticleEmitters, type ParticleEmitter } from '../formats/m2Particles';
 import {
-	parseWmoGroup, parseWmoRoot, WMO_GROUP_INTERIOR, WMO_LIQUID_CELL, type WmoGroup, visibleWmoGroups, WMO_MATERIAL_TWO_SIDED, WMO_MATERIAL_UNFOGGED, WMO_MATERIAL_UNLIT, WMO_SHADER_DIFFUSE_EMISSIVE, wmoGlowStrength, WMO_SHADER_TWO_LAYER_DIFFUSE, WMO_SHADER_TWO_LAYER_DIFFUSE_OPAQUE, wmoLayerAlpha, WMO_SHADER_ENV, WMO_SHADER_ENV_METAL, WMO_SHADER_TWO_LAYER_ENV_METAL, WMO_SHADER_TWO_LAYER_TERRAIN, WMO_SHADER_PARALLAX, wmoShaderTakesAlpha, WMO_TERRAIN_LAYER_SCALE,
+	parseWmoGroup, parseWmoRoot, WMO_GROUP_INTERIOR, WMO_LIQUID_CELL, type WmoGroup, visibleWmoGroups, WMO_MATERIAL_TWO_SIDED, WMO_MATERIAL_UNFOGGED, WMO_MATERIAL_UNLIT, WMO_SHADER_DIFFUSE_EMISSIVE, wmoGlowStrength, WMO_SHADER_TWO_LAYER_DIFFUSE, WMO_SHADER_TWO_LAYER_DIFFUSE_OPAQUE, wmoLayerAlpha, WMO_SHADER_ENV, WMO_SHADER_ENV_METAL, WMO_SHADER_TWO_LAYER_ENV_METAL, WMO_SHADER_TWO_LAYER_TERRAIN, WMO_SHADER_PARALLAX, WMO_SHADER_MASKED_ENV_METAL, WMO_SHADER_ENV_METAL_EMISSIVE, WMO_SHADER_TWO_LAYER_DIFFUSE_EMISSIVE, WMO_SHADER_ADDITIVE_MASKED_ENV_METAL, wmoShaderTakesAlpha, WMO_TERRAIN_LAYER_SCALE,
 } from '../formats/wmo';
 import type { LiquidKind } from '../formats/mh2o';
 import { TILE_SIZE } from '../formats/adt';
@@ -82,6 +82,11 @@ export interface ModelMaterial {
 	crossfade?: { textures: number[]; weights: [Keys | number, Keys | number]; masked?: true };
 	/** Buildings: a reflection (a file ID, as a sphere map of the view) added by the first texture's alpha, tinted by the first where `tinted`. */
 	shine?: { texture: number; tinted?: true };
+	/**
+	 * Buildings: the textures after the first (file IDs) of the client's uber shaders 11, 12 and 17 (a reflection, then a
+	 * mask on the second coordinates) and 15 (a second layer on the second coordinates), weighed by ModelData.layerWeights.
+	 */
+	wmoLayers?: { shader: 11 | 12 | 15 | 17; textures: number[] };
 	/** Buildings: a second layer and a reflection (file IDs) by ModelData.layerWeights, see WMO_SHADER_TWO_LAYER_ENV_METAL. */
 	envMetal?: { second: number; reflection: number };
 	/** The batch's colour (M2Color), sRGB 0-1, when it isn't white. */
@@ -912,6 +917,9 @@ export async function loadWmo(storage: CascStorage, fdid: number, kindOf: (type:
 		const parallax: ModelMaterial['parallax'] = m && !root.namedTextures && m.shader === WMO_SHADER_PARALLAX && m.moreTextures && m.texture && m.texture2 && m.texture3 && m.moreTextures.every(Boolean)
 			? [m.texture2, m.texture3, ...m.moreTextures]
 			: undefined;
+		const threeLayers = m && !root.namedTextures && (m.shader === WMO_SHADER_MASKED_ENV_METAL || m.shader === WMO_SHADER_ENV_METAL_EMISSIVE || m.shader === WMO_SHADER_ADDITIVE_MASKED_ENV_METAL) && m.texture && m.texture2 && m.texture3;
+		const twoLayers = m && !root.namedTextures && m.shader === WMO_SHADER_TWO_LAYER_DIFFUSE_EMISSIVE && m.texture && m.texture2;
+		const wmoLayers: ModelMaterial['wmoLayers'] = threeLayers ? { shader: m.shader as 11 | 12 | 17, textures: [m.texture2, m.texture3] } : twoLayers ? { shader: 15, textures: [m.texture2] } : undefined;
 		batches.push({
 			start,
 			count: list.length,
@@ -921,6 +929,7 @@ export async function loadWmo(storage: CascStorage, fdid: number, kindOf: (type:
 				layer,
 				layerOpaque: layer && opaqueLayer ? true : undefined,
 				parallax,
+				wmoLayers,
 				envMetal: m && !root.namedTextures && m.shader === WMO_SHADER_TWO_LAYER_ENV_METAL && m.texture && m.texture2 && m.texture3
 					? { second: m.texture2, reflection: m.texture3 }
 					: undefined,
@@ -971,7 +980,7 @@ export async function loadWmo(storage: CascStorage, fdid: number, kindOf: (type:
 		})),
 	}));
 	return {
-		fdid, positions, normals, uvs, ...(batches.some((b) => b.material.layer || b.material.envMetal || b.material.parallax) && { uvs2, layerWeights }), ...(batches.some((b) => b.material.parallax) && { uvs3 }), baked, indices: indexArray, bvh: indexArray.length && !deferBvh ? buildBvh(positions, indexArray) : undefined, batches, radius: boundingRadius(positions), height: topOf(positions), doodadSets,
+		fdid, positions, normals, uvs, ...(batches.some((b) => b.material.layer || b.material.envMetal || b.material.parallax || b.material.wmoLayers) && { uvs2, layerWeights }), ...(batches.some((b) => b.material.parallax) && { uvs3 }), baked, indices: indexArray, bvh: indexArray.length && !deferBvh ? buildBvh(positions, indexArray) : undefined, batches, radius: boundingRadius(positions), height: topOf(positions), doodadSets,
 		liquids: buildWmoLiquids(groups, (root.flags & WMO_LIQUID_TYPE_IDS) !== 0, kindOf),
 		areas: {
 			wmoId: root.wmoId,
