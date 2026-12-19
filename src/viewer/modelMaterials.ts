@@ -183,6 +183,14 @@ const BUILDING_LAYER_COLOURS: Record<11 | 12 | 15 | 17, { diffuse: string; added
 };
 
 /**
+ * How far the third texture of a building's shader 11 (MapObjMaskedEnvMetal) is shifted along the first texture
+ * coordinate, 0 to 1: the client sets the texture matrix of its second stage, the one for the second coordinates, to
+ * a shift of (milliseconds % 10000) * 0.001 * 0.1 (CMapObjRender::ApplyMaterial, the Cataclysm client's source; the
+ * other shaders keep the identity), so the mask runs once along the texture in ten seconds. Set by the viewer each frame.
+ */
+export const buildingMaskScroll: THREE.IUniform<number> = { value: 0 };
+
+/**
  * A building's uber shaders 11, 12, 15 and 17 (see BUILDING_LAYER_COLOURS). The second texture of 11, 12 and 17 is a
  * reflection of the view (the client's formula), the third and, for 15, the second lie on the second coordinates.
  */
@@ -193,10 +201,10 @@ function applyBuildingLayers(material: THREE.MeshLambertMaterial | THREE.MeshBas
 	const { diffuse, added } = BUILDING_LAYER_COLOURS[shader];
 	material.onBeforeCompile = (shader_, renderer) => {
 		previous.call(material, shader_, renderer);
-		Object.assign(shader_.uniforms, { uLayerOne: { value: second }, uLayerTwo: { value: third ?? null } });
+		Object.assign(shader_.uniforms, { uLayerOne: { value: second }, uLayerTwo: { value: third ?? null }, uMaskScroll: buildingMaskScroll });
 		shader_.vertexShader = shader_.vertexShader
-			.replace('#include <common>', '#include <common>\nattribute vec2 uvSecond;\nattribute float layerWeight;\nvarying vec2 vUvSecond;\nvarying vec2 vUvOne;\nvarying float vLayerWeight;')
-			.replace('#include <uv_vertex>', `#include <uv_vertex>\n\tvUvSecond = uvSecond;\n\tvLayerWeight = layerWeight;`)
+			.replace('#include <common>', '#include <common>\nattribute vec2 uvSecond;\nattribute float layerWeight;\nvarying vec2 vUvSecond;\nvarying vec2 vUvOne;\nvarying float vLayerWeight;\nuniform float uMaskScroll;')
+			.replace('#include <uv_vertex>', `#include <uv_vertex>\n\tvUvSecond = uvSecond${shader === 11 ? ' + vec2(uMaskScroll, 0.0)' : ''};\n\tvLayerWeight = layerWeight;`)
 			.replace('#include <project_vertex>', `#include <project_vertex>\n${reflected ? SECOND_REFLECTION.replace('vUvSecond', 'vUvOne') : '\tvUvOne = uvSecond;'}`);
 		shader_.fragmentShader = shader_.fragmentShader
 			.replace('#include <common>', '#include <common>\nvarying vec2 vUvSecond;\nvarying vec2 vUvOne;\nvarying float vLayerWeight;\nuniform sampler2D uLayerOne;\nuniform sampler2D uLayerTwo;')

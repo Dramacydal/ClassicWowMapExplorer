@@ -31,7 +31,7 @@ import { MusicPlayer, type MusicTarget } from './music';
 import { Nameplates, type Plate, type Side } from './nameplates';
 import { CLUTTER_RANGE_DEFAULT, ClutterManager } from './clutter';
 import { headPosition, ObjectManager } from './objects';
-import { unlitView } from './modelMaterials';
+import { buildingMaskScroll, unlitView } from './modelMaterials';
 import { perf } from './perf';
 import { TerrainManager, type ContinentPlacement } from './terrain';
 import { GroundDistancePass, SeaFloorPass } from './groundDistance';
@@ -1879,6 +1879,7 @@ export class Viewer {
 		this.character?.update(dt, this.walker);
 
 		liquidTime.value = now / 1000;
+		buildingMaskScroll.value = (now % 10000) / 10000;
 		animateFlipbooks(now / 1000);
 		const pos = this.camera.position;
 
