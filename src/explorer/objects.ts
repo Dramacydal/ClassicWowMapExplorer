@@ -486,15 +486,16 @@ function dressM2(prepared: PreparedM2, options: M2Options) {
 		// The layer's weight (the batch's own, or a further one's) by the colour slot's alpha, at the start and as keyed.
 		const colorAlpha = b.colorIndex >= 0 ? m2.colorAlpha[b.colorIndex] ?? 1 : 1;
 		const alphaKeys = b.colorIndex >= 0 ? m2.colorAlphaKeys[b.colorIndex] : undefined;
-		const weigh = (slot: number) => {
-			const weight = m2.transparency[slot] ?? 1, keys = m2.transparencyKeys[slot];
+		// The batch flag 0x40 keeps the first weight out of the batch's alpha (WebWowViewerCpp's applyWeight): the water of the Maelstrom has it.
+		const weigh = (slot: number, applied = true) => {
+			const weight = applied ? m2.transparency[slot] ?? 1 : 1, keys = applied ? m2.transparencyKeys[slot] : undefined;
 			return {
 				opacity: weight * colorAlpha,
 				most: (keys ? Math.max(...keys.values) : weight) * (alphaKeys ? Math.max(...alphaKeys.values) : colorAlpha),
 				fading: keys || alphaKeys ? { weight: keys ?? weight, alpha: alphaKeys ?? colorAlpha } : undefined,
 			};
 		};
-		const own = weigh(b.transparencyIndex);
+		const own = weigh(b.transparencyIndex, !(b.flags & 0x40));
 		const opacity = own.opacity;
 		if (own.most <= 0.01 || b.indexCount === 0) return;
 		const tinting = b.colorIndex >= 0 ? m2.colorRgbKeys[b.colorIndex] : undefined;
