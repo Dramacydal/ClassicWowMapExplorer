@@ -2,7 +2,7 @@ import { BufferAttribute, BufferGeometry } from 'three';
 import { MeshBVH } from 'three-mesh-bvh';
 import type { CascStorage } from '../casc/storage';
 import { chunks } from '../formats/chunks';
-import { addedSecondTexture, Blend, crossfadeEntry, environmentLayer, multipliedSecondTexture, reflectedEntry, M2_MATERIAL_TWO_SIDED, M2_MATERIAL_UNFOGGED, M2_MATERIAL_UNLIT, parseM2, parseSkin, type M2File, type M2Skin, type MultipliedTexture, type Keys, type UvMotion } from '../formats/m2';
+import { addedSecondTexture, Blend, crossfadeEntry, edgeFadedEntry, environmentLayer, multipliedSecondTexture, reflectedEntry, M2_MATERIAL_TWO_SIDED, M2_MATERIAL_UNFOGGED, M2_MATERIAL_UNLIT, parseM2, parseSkin, type M2File, type M2Skin, type MultipliedTexture, type Keys, type UvMotion } from '../formats/m2';
 import { ANIM, attachmentPoints, billboardBones, externalSequences, m2Skeleton, sequenceAnimation, skelSkeleton, skinVertex, standAnimation, standPose, type AnimationClip, type AttachmentPoint, type BoneAnimation, type Skeleton } from '../formats/m2Pose';
 import { parseParticleEmitters, type ParticleEmitter } from '../formats/m2Particles';
 import {
@@ -77,6 +77,8 @@ export interface ModelMaterial {
 	 * Mod_Dual_Crossfade and its masked form: the textures after the first (file IDs; the last of the masked is the
 	 * mask) and how far the first is crossfaded into the second and the second into the third, each held or keyed.
 	 */
+	/** Alpha weakened the more edge-on the surface is seen (Mod_Depth over Diffuse_EdgeFade_T1). */
+	edgeFade?: true;
 	crossfade?: { textures: number[]; weights: [Keys | number, Keys | number]; masked?: true };
 	/** Buildings: a reflection (a file ID, as a sphere map of the view) added by the first texture's alpha, tinted by the first where `tinted`. */
 	shine?: { texture: number; tinted?: true };
@@ -570,6 +572,7 @@ function dressM2(prepared: PreparedM2, options: M2Options) {
 				fading: reflected?.entry === 16 ? undefined : own.fading,
 				tinting,
 				crossfade,
+				edgeFade: edgeFadedEntry(b.shaderId, b.textureCount) || undefined,
 				// As the scrolls below: a reflected layer takes none.
 				moving: crossfade ? moving(0, crossfade.masked ? 3 : -1) : moving(environmentLayer(b, m2.coordCombos) || multiplied?.firstReflected ? -1 : 0, multiplied && !multiplied.environment && second?.type === 0 ? 1 : -1, reflected && !twoLayers ? 2 : -1),
 				uvScroll: m2.uvScroll[b.uvAnimationIndex] ?? undefined,

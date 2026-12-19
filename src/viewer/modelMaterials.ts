@@ -136,6 +136,7 @@ export function createModelMaterial(m: ModelMaterial, texture: THREE.Texture | n
 	}
 	if (m.glint && multiply) applyGlint(material, multiply, m.glint);
 	if (m.addWhole) applyWholeTexture(material);
+	if (m.edgeFade && material.transparent) applyEdgeFade(material);
 	if (m.secondUv) applySecondCoordinates(material);
 	if (m.crossfade && parallax?.every(Boolean)) applyCrossfade(material, parallax as THREE.Texture[], m.crossfade);
 	else if (multiply && m.alphaSum) applyAlphaSum(material, multiply, !!m.alphaSum.byColour);
@@ -320,19 +321,33 @@ function applySecondLayer(material: THREE.MeshLambertMaterial | THREE.MeshBasicM
 			.replace('#include <common>', '#include <common>\nattribute vec2 uvSecond;\nvarying vec2 vUvSecond;\nuniform vec2 uSecondScroll;\nuniform float uSecondTime;')
 			.replace('#include <uv_vertex>', `#include <uv_vertex>\n\tvUvSecond = ${m.multiplyFirstUv ? 'uv' : 'uvSecond'} + uSecondScroll * uSecondTime;`);
 		if (m.multiplyEnvironment) shader.vertexShader = shader.vertexShader.replace('#include <project_vertex>', `#include <project_vertex>\n${SECOND_REFLECTION}`);
-		if (fade) {
-			shader.vertexShader = shader.vertexShader
-				.replace('#include <common>', '#include <common>\nvarying float vEdgeFade;')
-				.replace('#include <project_vertex>', `#include <project_vertex>\n${EDGE_FADE}`);
-			shader.fragmentShader = shader.fragmentShader
-				.replace('#include <common>', '#include <common>\nvarying float vEdgeFade;')
-				.replace('#include <opaque_fragment>', '#include <opaque_fragment>\n\tgl_FragColor.a *= vEdgeFade;');
-		}
+		if (fade) addEdgeFade(shader);
 		shader.fragmentShader = shader.fragmentShader
 			.replace('#include <common>', '#include <common>\nvarying vec2 vUvSecond;\nuniform sampler2D uSecond;')
 			.replace('#include <map_fragment>', `#include <map_fragment>\n\t${combined}${doubled}`);
 	};
 	material.customProgramCacheKey = () => `${previousKey()}-second${double ? '-2x' : ''}-${alpha}${fade ? '-fade' : ''}${m.multiplyEnvironment ? '-env' : ''}${m.multiplyFirstUv ? '-uv1' : ''}${m.multiplyOver ? '-over' : ''}`;
+}
+
+/** Weakens the alpha by how edge-on the surface is seen, in a shader being compiled. */
+function addEdgeFade(shader: { vertexShader: string; fragmentShader: string }): void {
+	shader.vertexShader = shader.vertexShader
+		.replace('#include <common>', '#include <common>\nvarying float vEdgeFade;')
+		.replace('#include <project_vertex>', `#include <project_vertex>\n${EDGE_FADE}`);
+	shader.fragmentShader = shader.fragmentShader
+		.replace('#include <common>', '#include <common>\nvarying float vEdgeFade;')
+		.replace('#include <opaque_fragment>', '#include <opaque_fragment>\n\tgl_FragColor.a *= vEdgeFade;');
+}
+
+/** Combiners_Mod_Depth over Diffuse_EdgeFade_T1: the alpha weakened by how edge-on the surface is seen. */
+function applyEdgeFade(material: THREE.MeshLambertMaterial | THREE.MeshBasicMaterial): void {
+	const previous = material.onBeforeCompile;
+	const previousKey = material.customProgramCacheKey.bind(material);
+	material.onBeforeCompile = (shader, renderer) => {
+		previous.call(material, shader, renderer);
+		addEdgeFade(shader);
+	};
+	material.customProgramCacheKey = () => `${previousKey()}-edgefade`;
 }
 
 /** Lays a material's texture on the model's second texture coordinates (the 'uvSecond' attribute). */
