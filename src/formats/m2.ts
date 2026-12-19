@@ -170,12 +170,12 @@ export function crossfadeEntry(shaderId: number, textureCount: number): 'plain' 
 }
 
 /**
- * Combiners_Mod_Depth (entries 19 and 25, the second on the sphere map) over Diffuse_EdgeFade_T1: one texture, whose
+ * Combiners_Mod_Depth (entries 19 and 25, the second on the sphere map) and Combiners_Mod (entry 34) over Diffuse_EdgeFade_T1: one texture, whose
  * alpha is weakened the more edge-on the surface is seen, so that a cloud of many overlapping blobs melts into one
- * (the clouds of the Maelstrom). Taken from how wow.export draws it; the client's own shader isn't read.
+ * (the clouds of the Maelstrom, the light columns of Warsong Gulch's flags). Taken from the client's vertex shader and how wow.export draws it.
  */
 export function edgeFadedEntry(shaderId: number, textureCount: number): boolean {
-	return textureCount === 1 && (shaderId === 0x8013 || shaderId === 0x8019);
+	return textureCount === 1 && (shaderId === 0x8013 || shaderId === 0x8019 || shaderId === 0x8022);
 }
 
 /** The value of a texture coordinate lookup that maps the texture onto the model as a reflection. */
