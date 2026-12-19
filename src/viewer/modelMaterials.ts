@@ -65,6 +65,10 @@ export function animateMaterial(material: THREE.Material, m: ModelMaterial, time
 		material.opacity = at(m.fading.weight) * at(m.fading.alpha);
 		material.visible = material.opacity > 0.004;
 	}
+	if (m.crossfade) {
+		const at = (v: Keys | number) => (typeof v === 'number' ? v : sampleKeys(v, time));
+		(material.userData.fadeWeights as THREE.Vector2).set(at(m.crossfade.weights[0]), at(m.crossfade.weights[1]));
+	}
 	if (m.tinting) {
 		(material as THREE.MeshBasicMaterial).color.setRGB(sampleKeys(m.tinting, time, 0), sampleKeys(m.tinting, time, 1), sampleKeys(m.tinting, time, 2), THREE.SRGBColorSpace);
 	}
@@ -133,7 +137,8 @@ export function createModelMaterial(m: ModelMaterial, texture: THREE.Texture | n
 	if (m.glint && multiply) applyGlint(material, multiply, m.glint);
 	if (m.addWhole) applyWholeTexture(material);
 	if (m.secondUv) applySecondCoordinates(material);
-	if (multiply && m.alphaSum) applyAlphaSum(material, multiply, !!m.alphaSum.byColour);
+	if (m.crossfade && parallax?.every(Boolean)) applyCrossfade(material, parallax as THREE.Texture[], m.crossfade);
+	else if (multiply && m.alphaSum) applyAlphaSum(material, multiply, !!m.alphaSum.byColour);
 	else if (parallax?.every(Boolean)) applyParallax(material, parallax as THREE.Texture[]);
 	else if (multiply && third && m.envMetal) applyEnvMetal(material, multiply, third);
 	else if (multiply && m.shine) applyShine(material, multiply, !!m.shine.tinted);
@@ -156,6 +161,34 @@ function applyWholeTexture(material: THREE.MeshLambertMaterial | THREE.MeshBasic
 		shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', '#ifdef USE_MAP\n\tdiffuseColor.rgb *= texture2D(map, vMapUv).rgb;\n#endif');
 	};
 	material.customProgramCacheKey = () => `${previousKey()}-whole`;
+}
+
+/**
+ * Mod_Dual_Crossfade and Mod_Masked_Dual_Crossfade, as the client's combiners shader has them: the first texture mixed
+ * into the second, colour and alpha, by the first weight, and that into the third by the second (set each frame, see
+ * animateMaterial). The masked form's last texture, on the second coordinates, scales the alpha by its own.
+ */
+function applyCrossfade(material: THREE.MeshLambertMaterial | THREE.MeshBasicMaterial, [second, third, mask]: THREE.Texture[], how: NonNullable<ModelMaterial['crossfade']>): void {
+	const weights = new THREE.Vector2(0, 0);
+	material.userData.fadeWeights = weights;
+	const previous = material.onBeforeCompile;
+	const previousKey = material.customProgramCacheKey.bind(material);
+	material.onBeforeCompile = (shader, renderer) => {
+		previous.call(material, shader, renderer);
+		Object.assign(shader.uniforms, { uFadeSecond: { value: second }, uFadeThird: { value: third }, uFadeWeights: { value: weights }, uFadeMask: { value: mask ?? null } });
+		const masked = !!how.masked;
+		if (masked) shader.vertexShader = shader.vertexShader
+			.replace('#include <common>', '#include <common>\nattribute vec2 uvSecond;\nvarying vec2 vUvSecond;')
+			.replace('#include <uv_vertex>', '#include <uv_vertex>\n\tvUvSecond = uvSecond;');
+		shader.fragmentShader = shader.fragmentShader
+			.replace('#include <common>', `#include <common>\nuniform sampler2D uFadeSecond;\nuniform sampler2D uFadeThird;\nuniform vec2 uFadeWeights;${masked ? '\nuniform sampler2D uFadeMask;\nvarying vec2 vUvSecond;' : ''}`)
+			.replace('#include <map_fragment>', `{
+		vec4 faded = mix(mix(texture2D(map, vMapUv), texture2D(uFadeSecond, vMapUv), clamp(uFadeWeights.x, 0.0, 1.0)), texture2D(uFadeThird, vMapUv), clamp(uFadeWeights.y, 0.0, 1.0));
+		${masked ? 'faded.a *= texture2D(uFadeMask, vUvSecond).a;' : ''}
+		diffuseColor *= faded;
+	}`);
+	};
+	material.customProgramCacheKey = () => `${previousKey()}-crossfade${how.masked ? '-masked' : ''}`;
 }
 
 /**
@@ -327,6 +360,7 @@ const REFLECTED_COLOUR: Record<NonNullable<ModelMaterial['reflected']>['entry'],
 	3: 'mix(first.rgb * second.rgb / 0.2140411, first.rgb, first.a)',
 	8: 'mix(mix(first.rgb, second.rgb, second.a), first.rgb, first.a)',
 	9: 'mix(first.rgb * second.rgb / 0.2140411, thirdTexel.rgb, thirdTexel.a)',
+	16: 'mix(first.rgb, second.rgb, second.a)',
 	17: 'mix(first.rgb * second.rgb / 0.2140411, first.rgb, first.a) * (1.0 - clamp(thirdTexel.a * uThirdWeight, 0.0, 1.0))',
 	20: 'mix(mix(first.rgb * second.rgb / 0.2140411, thirdTexel.rgb, thirdTexel.a), first.rgb, first.a)',
 };
@@ -356,12 +390,14 @@ function applyReflectedLayers(material: THREE.MeshLambertMaterial | THREE.MeshBa
 			.replace('#include <common>', '#include <common>\nattribute vec2 uvSecond;\nvarying vec2 vUvSecond;\nvarying vec2 vUvThird;\nuniform vec2 uThirdScroll;\nuniform float uThirdTime;')
 			.replace('#include <uv_vertex>', `#include <uv_vertex>\n\tvUvThird = ${entry === 20 ? 'uvSecond' : 'uv'} + uThirdScroll * uThirdTime;`)
 			.replace('#include <project_vertex>', `#include <project_vertex>\n${SECOND_REFLECTION}`);
-		const thirdTexel = entry === 8 ? '' : '\n\tvec4 thirdTexel = texture2D(uThird, vUvThird);';
+		const thirdTexel = entry === 8 || entry === 16 ? '' : '\n\tvec4 thirdTexel = texture2D(uThird, vUvThird);';
 		shader.fragmentShader = shader.fragmentShader
 			.replace('#include <common>', '#include <common>\nvarying vec2 vUvSecond;\nvarying vec2 vUvThird;\nuniform sampler2D uSecond;\nuniform sampler2D uThird;\nuniform float uThirdWeight;')
 			.replace('#include <map_fragment>', `vec4 first = texture2D(map, vMapUv);\n\tvec4 second = texture2D(uSecond, vUvSecond);${thirdTexel}\n\tdiffuseColor.rgb *= ${REFLECTED_COLOUR[entry]};`);
 		// Entry 17 gives the third its share of the surface unlit, what's left of the layers lit.
 		if (entry === 17) shader.fragmentShader = shader.fragmentShader.replace('#include <opaque_fragment>', addEncoded('sRGBTransferOETF(thirdTexel).rgb * clamp(thirdTexel.a * uThirdWeight, 0.0, 1.0)'));
+		// Entry 16 adds the first texture unlit, by its own alpha and its weight.
+		if (entry === 16) shader.fragmentShader = shader.fragmentShader.replace('#include <opaque_fragment>', addEncoded('sRGBTransferOETF(first).rgb * first.a * uThirdWeight'));
 		if (entry === 3) shader.fragmentShader = shader.fragmentShader.replace('#include <opaque_fragment>', addEncoded('sRGBTransferOETF(thirdTexel).rgb * thirdTexel.a * uThirdWeight'));
 	};
 	material.customProgramCacheKey = () => `${previousKey()}-reflected-${entry}`;

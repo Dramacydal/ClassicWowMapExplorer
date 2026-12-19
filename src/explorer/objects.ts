@@ -2,7 +2,7 @@ import { BufferAttribute, BufferGeometry } from 'three';
 import { MeshBVH } from 'three-mesh-bvh';
 import type { CascStorage } from '../casc/storage';
 import { chunks } from '../formats/chunks';
-import { addedSecondTexture, Blend, environmentLayer, multipliedSecondTexture, reflectedEntry, M2_MATERIAL_TWO_SIDED, M2_MATERIAL_UNFOGGED, M2_MATERIAL_UNLIT, parseM2, parseSkin, type M2File, type M2Skin, type MultipliedTexture, type Keys, type UvMotion } from '../formats/m2';
+import { addedSecondTexture, Blend, crossfadeEntry, environmentLayer, multipliedSecondTexture, reflectedEntry, M2_MATERIAL_TWO_SIDED, M2_MATERIAL_UNFOGGED, M2_MATERIAL_UNLIT, parseM2, parseSkin, type M2File, type M2Skin, type MultipliedTexture, type Keys, type UvMotion } from '../formats/m2';
 import { ANIM, attachmentPoints, billboardBones, externalSequences, m2Skeleton, sequenceAnimation, skelSkeleton, skinVertex, standAnimation, standPose, type AnimationClip, type AttachmentPoint, type BoneAnimation, type Skeleton } from '../formats/m2Pose';
 import { parseParticleEmitters, type ParticleEmitter } from '../formats/m2Particles';
 import {
@@ -72,7 +72,12 @@ export interface ModelMaterial {
 	/** The `multiply` texture lies on the first coordinates, as the first does. */
 	multiplyFirstUv?: true;
 	/** Layers by an entry of the game's shader table (see reflectedEntry): the second texture, a reflection, and the third (file IDs). */
-	reflected?: { entry: 3 | 8 | 9 | 17 | 20; second: number; third?: number; weight: number; scroll?: [number, number] };
+	reflected?: { entry: 3 | 8 | 9 | 16 | 17 | 20; second: number; third?: number; weight: number; scroll?: [number, number] };
+	/**
+	 * Mod_Dual_Crossfade and its masked form: the textures after the first (file IDs; the last of the masked is the
+	 * mask) and how far the first is crossfaded into the second and the second into the third, each held or keyed.
+	 */
+	crossfade?: { textures: number[]; weights: [Keys | number, Keys | number]; masked?: true };
 	/** Buildings: a reflection (a file ID, as a sphere map of the view) added by the first texture's alpha, tinted by the first where `tinted`. */
 	shine?: { texture: number; tinted?: true };
 	/** Buildings: a second layer and a reflection (file IDs) by ModelData.layerWeights, see WMO_SHADER_TWO_LAYER_ENV_METAL. */
@@ -531,13 +536,22 @@ function dressM2(prepared: PreparedM2, options: M2Options) {
 		const added = addedSecondTexture(b.shaderId, b.textureCount);
 		const entry = reflectedEntry(b.shaderId, b.textureCount);
 		const third = m2.textures[m2.textureCombos[b.textureComboIndex + 2] ?? -1];
-		const reflected = entry && texture?.type === 0 && second?.type === 0 && (entry === 8 || third?.type === 0) ? {
+		const twoLayers = entry === 8 || entry === 16;
+		const reflected = entry && texture?.type === 0 && second?.type === 0 && (twoLayers || third?.type === 0) ? {
 			entry,
 			second: second.fdid,
-			third: entry === 8 ? undefined : third.fdid,
-			// Entry 3 scales what the third adds by its texture weight.
-			weight: m2.transparency[b.transparencyIndex + 2] ?? 1,
-			scroll: entry === 8 ? undefined : m2.uvScroll[b.uvAnimationIndex + 2] ?? undefined,
+			third: twoLayers ? undefined : third.fdid,
+			// Entry 3 scales what the third adds by its texture weight, entry 16 what the first adds by its own.
+			weight: m2.transparency[b.transparencyIndex + (entry === 16 ? 0 : 2)] ?? 1,
+			scroll: twoLayers ? undefined : m2.uvScroll[b.uvAnimationIndex + 2] ?? undefined,
+		} : undefined;
+		// The crossfaded textures all have to be ones of the file.
+		const fade = crossfadeEntry(b.shaderId, b.textureCount);
+		const faded = fade ? Array.from({ length: b.textureCount - 1 }, (_, k) => m2.textures[m2.textureCombos[b.textureComboIndex + 1 + k] ?? -1]) : [];
+		const crossfade: ModelMaterial['crossfade'] = fade && texture?.type === 0 && faded.every((t) => t?.type === 0) ? {
+			textures: faded.map((t) => t.fdid),
+			weights: [1, 2].map((k) => m2.transparencyKeys[b.transparencyIndex + k] ?? m2.transparency[b.transparencyIndex + k] ?? 1) as [Keys | number, Keys | number],
+			masked: fade === 'masked' || undefined,
 		} : undefined;
 		batches.push({
 			start: b.indexStart,
@@ -550,12 +564,14 @@ function dressM2(prepared: PreparedM2, options: M2Options) {
 				// The client lights no model's Mod or Mod2x, whatever its flag says (wowdev.wiki/M2/Rendering, Lighting Modes).
 				unlit: !!(material.flags & M2_MATERIAL_UNLIT) || material.blend === Blend.Mod || material.blend === Blend.Mod2x,
 				unfogged: !!(material.flags & M2_MATERIAL_UNFOGGED),
-				opacity,
+				// Entry 16 is opaque whatever its weight (it scales what the entry adds).
+				opacity: reflected?.entry === 16 ? 1 : opacity,
 				tint,
-				fading: own.fading,
+				fading: reflected?.entry === 16 ? undefined : own.fading,
 				tinting,
+				crossfade,
 				// As the scrolls below: a reflected layer takes none.
-				moving: moving(environmentLayer(b, m2.coordCombos) || multiplied?.firstReflected ? -1 : 0, multiplied && !multiplied.environment && second?.type === 0 ? 1 : -1, reflected && reflected.entry !== 8 ? 2 : -1),
+				moving: crossfade ? moving(0, crossfade.masked ? 3 : -1) : moving(environmentLayer(b, m2.coordCombos) || multiplied?.firstReflected ? -1 : 0, multiplied && !multiplied.environment && second?.type === 0 ? 1 : -1, reflected && !twoLayers ? 2 : -1),
 				uvScroll: m2.uvScroll[b.uvAnimationIndex] ?? undefined,
 				environment: environmentLayer(b, m2.coordCombos) || multiplied?.firstReflected || (added?.environment && !(b.shaderId & 0x8000) && b.shaderId & 0x80) || undefined,
 				reflected,

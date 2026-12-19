@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { addedSecondTexture, Blend, environmentLayer, multipliedSecondTexture, parseSkin, reflectedEntry } from '../src/formats/m2';
+import { addedSecondTexture, Blend, crossfadeEntry, environmentLayer, multipliedSecondTexture, parseSkin, reflectedEntry } from '../src/formats/m2';
 
 test('a batch adds its second texture, and how, by the entry of the game\'s shader table it has', () => {
 	// Combiners_Opaque_AddAlpha and Combiners_Mod_AddAlpha on the first coordinates, entries 5 and 6, as the mushrooms of Zangarmarsh have it.
@@ -116,5 +116,12 @@ test('the entries 3, 8, 9 and 20 of the game\'s table weigh a reflection and a t
 	expect(reflectedEntry(0x8008, 2)).toBe(8);
 	expect(reflectedEntry(0x8009, 3)).toBe(9);
 	expect(reflectedEntry(0x8014, 3)).toBe(20);
+	// Opaque_Mod_Add_Wgt (16) has two textures.
+	expect(reflectedEntry(0x8010, 2)).toBe(16);
+	expect(reflectedEntry(0x8010, 3)).toBeNull();
+	// The dual crossfades have three textures, and four with the mask.
+	expect(crossfadeEntry(0x8012, 3)).toBe('plain');
+	expect(crossfadeEntry(0x8016, 4)).toBe('masked');
+	expect(crossfadeEntry(0x8016, 3)).toBeNull();
 	for (const [id, count] of [[0x8003, 2], [0x8008, 3], [0x8005, 2], [0x8015, 2], [0x3, 3]]) expect(reflectedEntry(id, count)).toBeNull();
 });

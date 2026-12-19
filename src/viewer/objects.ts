@@ -576,7 +576,7 @@ export class ObjectManager {
 			return;
 		}
 		const start = performance.now();
-		entry.textures = [...new Set([...data.batches.flatMap((b) => [b.material.texture, b.material.maskTexture ?? 0, b.material.multiply ?? b.material.layer ?? b.material.reflected?.second ?? 0, b.material.reflected?.third ?? 0, b.material.shine?.texture ?? 0, b.material.envMetal?.second ?? 0, b.material.envMetal?.reflection ?? 0, b.material.alphaSum?.texture ?? 0, b.material.glint?.texture ?? 0, ...(b.material.parallax ?? [])]), ...(data.emitters ?? []).flatMap((e) => [e.texture, ...(e.layers?.textures ?? [])])].filter((t) => t))];
+		entry.textures = [...new Set([...data.batches.flatMap((b) => [b.material.texture, b.material.maskTexture ?? 0, b.material.multiply ?? b.material.layer ?? b.material.reflected?.second ?? 0, b.material.reflected?.third ?? 0, b.material.shine?.texture ?? 0, b.material.envMetal?.second ?? 0, b.material.envMetal?.reflection ?? 0, b.material.alphaSum?.texture ?? 0, b.material.glint?.texture ?? 0, ...(b.material.parallax ?? []), ...(b.material.crossfade?.textures ?? [])]), ...(data.emitters ?? []).flatMap((e) => [e.texture, ...(e.layers?.textures ?? [])])].filter((t) => t))];
 		const textures = await this.textures.acquire(entry.textures);
 		entry.emitters = (data.emitters ?? []).flatMap((def) => {
 			const texture = textures.get(def.texture);
@@ -615,7 +615,7 @@ export class ObjectManager {
 		entry.footstep = data.footstep ?? 0;
 		entry.materials = batches.map((b, i) => {
 			geometry.addGroup(b.start, b.count, i);
-			return this.acquireMaterial(entry.kind === 'wmo', b.material, textures.get(b.material.texture) ?? null, !!data.baked, skin, textures.get(b.material.maskTexture ?? 0) ?? null, textures.get(b.material.multiply ?? b.material.layer ?? b.material.reflected?.second ?? b.material.shine?.texture ?? b.material.envMetal?.second ?? b.material.alphaSum?.texture ?? b.material.glint?.texture ?? 0) ?? null, textures.get(b.material.reflected?.third ?? b.material.envMetal?.reflection ?? 0) ?? null, b.material.parallax?.map((t) => textures.get(t) ?? null));
+			return this.acquireMaterial(entry.kind === 'wmo', b.material, textures.get(b.material.texture) ?? null, !!data.baked, skin, textures.get(b.material.maskTexture ?? 0) ?? null, textures.get(b.material.multiply ?? b.material.layer ?? b.material.reflected?.second ?? b.material.shine?.texture ?? b.material.envMetal?.second ?? b.material.alphaSum?.texture ?? b.material.glint?.texture ?? 0) ?? null, textures.get(b.material.reflected?.third ?? b.material.envMetal?.reflection ?? 0) ?? null, (b.material.parallax ?? b.material.crossfade?.textures)?.map((t) => textures.get(t) ?? null));
 		});
 		geometry.computeBoundingSphere();
 		if (data.bvh) {
@@ -1006,7 +1006,7 @@ export class ObjectManager {
 			if (building) applyWalkable(material);
 			return material;
 		};
-		if (m.fading || m.tinting || m.moving) {
+		if (m.fading || m.tinting || m.moving || m.crossfade) {
 			// Its own, set each frame.
 			const material = create();
 			this.animated.set(material, m);

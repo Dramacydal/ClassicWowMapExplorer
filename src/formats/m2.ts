@@ -149,13 +149,24 @@ function combiner(shaderId: number): MultipliedTexture | null {
  * 9 (Opaque_Mod2xNA_Alpha_3s), 17 (Opaque_Mod2xNA_Alpha_UnshAlpha) and 20 (Opaque_Mod2xNA_Alpha_Alpha): luggage,
  * crates and tents.
  */
-export type ReflectedEntry = 3 | 8 | 9 | 17 | 20;
+export type ReflectedEntry = 3 | 8 | 9 | 16 | 17 | 20;
 
 export function reflectedEntry(shaderId: number, textureCount: number): ReflectedEntry | null {
 	if (!(shaderId & 0x8000)) return null;
 	const entry = shaderId & 0x7fff;
-	if (entry === 8) return textureCount === 2 ? 8 : null;
+	// 16 is Opaque_Mod_Add_Wgt: the first texture over a reflection by the reflection's alpha, and added unlit by its own.
+	if (entry === 8 || entry === 16) return textureCount === 2 ? entry : null;
 	return (entry === 3 || entry === 9 || entry === 17 || entry === 20) && textureCount === 3 ? entry : null;
+}
+
+/**
+ * The entries 18 and 22 of the game's shader table, Mod_Dual_Crossfade (three textures) and Mod_Masked_Dual_Crossfade
+ * (a fourth, on the second coordinates, whose alpha scales the result's): the first texture crossfaded into the second
+ * and then into the third by the batch's second and third transparency weights (a whirlpool's water, a sky's clouds).
+ */
+export function crossfadeEntry(shaderId: number, textureCount: number): 'plain' | 'masked' | null {
+	if (shaderId === 0x8012 && textureCount === 3) return 'plain';
+	return shaderId === 0x8016 && textureCount === 4 ? 'masked' : null;
 }
 
 /** The value of a texture coordinate lookup that maps the texture onto the model as a reflection. */
