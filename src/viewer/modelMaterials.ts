@@ -194,7 +194,14 @@ function applyGlint(material: THREE.MeshLambertMaterial | THREE.MeshBasicMateria
 			.replace('#include <common>', '#include <common>\nvarying vec2 vGlint;')
 			.replace('#include <project_vertex>', `#include <project_vertex>\n${SECOND_REFLECTION.replace('vUvSecond', 'vGlint')}`);
 		shader.fragmentShader = shader.fragmentShader
-			.replace('#include <common>', '#include <common>\nvarying vec2 vGlint;\nuniform sampler2D uGlint;\nuniform float uGlintWeight;')
+			.replace('#include <common>', '#include <common>\nvarying vec2 vGlint;\nuniform sampler2D uGlint;\nuniform float uGlintWeight;');
+		if (glint.shade) {
+			// Opaque_Mod2xNA_Alpha and Opaque_ModNA_Alpha: the colour by the reflection, where the first texture is
+			// see-through. Encoded colours doubled, as linear ones over 0.2140411 (the encoded 0.5).
+			const by = glint.shade === 2 ? 'texture2D(uGlint, vGlint).rgb / 0.2140411' : 'texture2D(uGlint, vGlint).rgb';
+			const where = glint.hidden ? '1.0 - texture2D(map, vMapUv).a' : '1.0';
+			shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', `#include <map_fragment>\n\tdiffuseColor.rgb *= mix(vec3(1.0), ${by}, ${where});`);
+		} else shader.fragmentShader = shader.fragmentShader
 			.replace('#include <opaque_fragment>', `{
 		vec4 reflected = texture2D(uGlint, vGlint);
 		vec3 sum = sRGBTransferOETF(vec4(outgoingLight, 1.0)).rgb + sRGBTransferOETF(reflected).rgb * uGlintWeight${by};
@@ -202,7 +209,7 @@ function applyGlint(material: THREE.MeshLambertMaterial | THREE.MeshBasicMateria
 	}
 	#include <opaque_fragment>`);
 	};
-	material.customProgramCacheKey = () => `${previousKey()}-glint${glint.whole ? '-whole' : ''}${glint.hidden ? '-hidden' : ''}`;
+	material.customProgramCacheKey = () => `${previousKey()}-glint${glint.shade ?? ''}${glint.whole ? '-whole' : ''}${glint.hidden ? '-hidden' : ''}`;
 }
 
 /** Fog for a colour that is added whole (BlendAdd): only as much of the fog's own colour as the surface covers. */
@@ -324,6 +331,13 @@ const REFLECTED_COLOUR: Record<NonNullable<ModelMaterial['reflected']>['entry'],
 	20: 'mix(mix(first.rgb * second.rgb / 0.2140411, thirdTexel.rgb, thirdTexel.a), first.rgb, first.a)',
 };
 
+/** The opaque_fragment chunk with `added` (encoded colour) summed onto the lit colour, as the client adds a specular. */
+const addEncoded = (added: string) => `{
+		vec3 sum = sRGBTransferOETF(vec4(outgoingLight, 1.0)).rgb + ${added};
+		outgoingLight = mix(sum / 12.92, pow((sum + 0.055) / 1.055, vec3(2.4)), step(0.04045, sum));
+	}
+	#include <opaque_fragment>`;
+
 /**
  * The layers of the entries 3, 8, 9 and 20 of the game's shader table: the second texture as a reflection of the view,
  * the third on the first coordinates (entry 20: the second ones). Entry 3 adds the third, unlit, by its alpha and weight.
@@ -347,8 +361,8 @@ function applyReflectedLayers(material: THREE.MeshLambertMaterial | THREE.MeshBa
 			.replace('#include <common>', '#include <common>\nvarying vec2 vUvSecond;\nvarying vec2 vUvThird;\nuniform sampler2D uSecond;\nuniform sampler2D uThird;\nuniform float uThirdWeight;')
 			.replace('#include <map_fragment>', `vec4 first = texture2D(map, vMapUv);\n\tvec4 second = texture2D(uSecond, vUvSecond);${thirdTexel}\n\tdiffuseColor.rgb *= ${REFLECTED_COLOUR[entry]};`);
 		// Entry 17 gives the third its share of the surface unlit, what's left of the layers lit.
-		if (entry === 17) shader.fragmentShader = shader.fragmentShader.replace('#include <opaque_fragment>', 'outgoingLight += thirdTexel.rgb * clamp(thirdTexel.a * uThirdWeight, 0.0, 1.0);\n\t#include <opaque_fragment>');
-		if (entry === 3) shader.fragmentShader = shader.fragmentShader.replace('#include <opaque_fragment>', 'outgoingLight += thirdTexel.rgb * thirdTexel.a * uThirdWeight;\n\t#include <opaque_fragment>');
+		if (entry === 17) shader.fragmentShader = shader.fragmentShader.replace('#include <opaque_fragment>', addEncoded('sRGBTransferOETF(thirdTexel).rgb * clamp(thirdTexel.a * uThirdWeight, 0.0, 1.0)'));
+		if (entry === 3) shader.fragmentShader = shader.fragmentShader.replace('#include <opaque_fragment>', addEncoded('sRGBTransferOETF(thirdTexel).rgb * thirdTexel.a * uThirdWeight'));
 	};
 	material.customProgramCacheKey = () => `${previousKey()}-reflected-${entry}`;
 }
