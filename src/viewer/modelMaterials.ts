@@ -359,6 +359,21 @@ function applySecondLayer(material: THREE.MeshLambertMaterial | THREE.MeshBasicM
 	const taken = { both: 'diffuseColor.a * second.a', first: 'diffuseColor.a', second: 'opacity * second.a', none: 'opacity' }[alpha];
 	const colour = m.multiplyOver ? 'mix(diffuseColor.rgb, second.rgb, second.a)' : 'diffuseColor.rgb * second.rgb';
 	const combined = `{\n\t\tvec4 second = texture2D(uSecond, vUvSecond);\n\t\tdiffuseColor = vec4(${colour}, ${taken});\n\t}`;
+	if (m.multiplyAdd) {
+		material.onBeforeCompile = (shader, renderer) => {
+			previous.call(material, shader, renderer);
+			Object.assign(shader.uniforms, { uSecond: { value: texture }, uSecondScroll: { value: new THREE.Vector2(...scroll) }, uSecondTime: liquidTime });
+			shader.vertexShader = shader.vertexShader
+				.replace('#include <common>', '#include <common>\nattribute vec2 uvSecond;\nvarying vec2 vUvSecond;\nvarying vec2 vSecondSet;\nuniform vec2 uSecondScroll;\nuniform float uSecondTime;')
+				.replace('#include <uv_vertex>', `#include <uv_vertex>\n\tvSecondSet = ${m.multiplyFirstUv ? 'uv' : 'uvSecond'};\n\tvUvSecond = vSecondSet + uSecondScroll * uSecondTime;`);
+			// A triangle with no second coordinates (all at 0, 0) has nothing added (see applySecondCoordinates).
+			shader.fragmentShader = shader.fragmentShader
+				.replace('#include <common>', '#include <common>\nvarying vec2 vUvSecond;\nvarying vec2 vSecondSet;\nuniform sampler2D uSecond;')
+				.replace('#include <opaque_fragment>', `if (vSecondSet != vec2(0.0)) outgoingLight += texture2D(uSecond, vUvSecond).rgb;\n\t#include <opaque_fragment>`);
+		};
+		material.customProgramCacheKey = () => `${previousKey()}-secondadd${m.multiplyFirstUv ? '-uv1' : ''}`;
+		return;
+	}
 	material.onBeforeCompile = (shader, renderer) => {
 		previous.call(material, shader, renderer);
 		Object.assign(shader.uniforms, { uSecond: { value: texture }, uSecondScroll: { value: new THREE.Vector2(...scroll) }, uSecondTime: liquidTime });

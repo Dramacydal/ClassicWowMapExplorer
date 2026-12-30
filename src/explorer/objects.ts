@@ -71,6 +71,8 @@ export interface ModelMaterial {
 	multiplyOver?: true;
 	/** The `multiply` texture lies on the first coordinates, as the first does. */
 	multiplyFirstUv?: true;
+	/** The second texture isn't multiplied in but added after the lighting (Combiners_Mod_Add and Mod_AddNA on a cut-out or blended surface). */
+	multiplyAdd?: true;
 	/** Layers by an entry of the game's shader table (see reflectedEntry): the second texture, a reflection, and the third (file IDs). */
 	reflected?: { entry: 3 | 8 | 9 | 16 | 17 | 20; second: number; third?: number; weight: number; scroll?: [number, number] };
 	/**
@@ -609,6 +611,15 @@ function dressM2(prepared: PreparedM2, options: M2Options) {
 			const weight = added.weighted ? m2.transparency[b.transparencyIndex + 1] ?? 1 : 1;
 			const shade = added.blend === Blend.Mod2x ? 2 : added.blend === Blend.Mod ? 1 : undefined;
 			if (weight > 0.01) surface.glint = { texture: glow.fdid, weight, hidden: (added.hiddenByFirst && texture?.type === 0) || undefined, whole: added.whole, shade };
+		} else if (added?.whole && !added.environment && glow && glow.type === 0 && (material.blend === Blend.AlphaKey || material.blend === Blend.Alpha)) {
+			// The client adds in the same pixel, so what cuts or blends the first texture does so to the sum: a batch of its
+			// own would show the second where the first is see-through (the canopies of Townlong's striped trees).
+			const surface = batches[batches.length - 1].material;
+			surface.multiply = glow.fdid;
+			surface.multiplyAdd = true;
+			surface.multiplyFirstUv = added.secondCoordinates ? undefined : true;
+			surface.multiplyScroll = m2.uvScroll[b.uvAnimationIndex + 1] ?? undefined;
+			surface.moving = moving(0, 1);
 		} else if (added && glow && glow.type === 0) {
 			// The batch just made is the first layer; cut out or blended, its alpha is the two textures' together.
 			if (added.alphaSum && material.blend !== Blend.Opaque) batches[batches.length - 1].material.alphaSum = { texture: glow.fdid, byColour: added.alphaSum === 'byColour' || undefined };
