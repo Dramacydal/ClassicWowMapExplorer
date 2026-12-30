@@ -519,7 +519,8 @@ export class ParticleSystem {
 			shape[n * 4 + 1] = p.angle;
 			const cells = def.rows * def.cols;
 			shape[n * 4 + 3] = lifeValue(def.scale, t, 2, 1, 1) * p.sizeY * twinkle;
-			shape[n * 4 + 2] = def.cell.times.length ? Math.min(cells - 1, Math.floor(lifeValue(def.cell, t, 1, 0, 0))) : p.cell;
+			// A track that runs past the last cell starts over (the client's rows wrap round the texture).
+			shape[n * 4 + 2] = def.cell.times.length ? Math.floor(lifeValue(def.cell, t, 1, 0, 0)) % cells : p.cell;
 			n++;
 		}
 		list.length = n;
