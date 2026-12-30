@@ -331,20 +331,11 @@ const EDGE_FADE = /* glsl */ `
 	}
 `;
 // The second texture's coordinates on a sphere map of the view, as in ENVIRONMENT_UV: the client's formula (its combiners_uber shaders, in a view space looking along +z).
-// A building's two-layer metal keeps the mirrored one: which of the client's two forms it takes isn't known.
 const SECOND_REFLECTION = /* glsl */ `
 	{
 		${VIEW_NORMAL}
 		vec3 secondReflect = reflect(normalize(mvPosition.xyz), viewNormal);
 		vUvSecond = 0.5 - secondReflect.xy / (2.0 * length(vec3(secondReflect.xy, secondReflect.z + 1.0)));
-	}
-`;
-
-const BUILDING_REFLECTION = /* glsl */ `
-	{
-		${VIEW_NORMAL}
-		vec3 secondReflect = reflect(normalize(mvPosition.xyz), viewNormal);
-		vUvSecond = secondReflect.xy / (2.0 * length(vec3(secondReflect.xy, secondReflect.z + 1.0))) + 0.5;
 	}
 `;
 
@@ -499,10 +490,10 @@ function applyShine(material: THREE.MeshLambertMaterial | THREE.MeshBasicMateria
 }
 
 /**
- * A building's two layers and their reflection, MapObjTwoLayerEnvMetal as far as it can be told (wowdev.wiki gives no
- * formula and wow.export's mixes the first texture with itself): the second texture over the first on the same
- * coordinates where the vertices' weight of the first leaves it room, and the third, a reflection of the view, added
- * unlit by the mixed colour and alpha.
+ * A building's two layers and their reflection, MapObjTwoLayerEnvMetal (the client's shader 7): the second texture, on
+ * the second coordinates, under the first by the vertices' weight of the first, and the third, a reflection of the view
+ * (its x and y as they are), added unlit by the mixed colour and alpha. The formula is the uber pixel shader's case 7; the
+ * coordinates are those the MoP client's material setup gives the shader (first, second, raw reflection).
  */
 function applyEnvMetal(material: THREE.MeshLambertMaterial | THREE.MeshBasicMaterial, second: THREE.Texture, reflection: THREE.Texture): void {
 	const previous = material.onBeforeCompile;
@@ -511,12 +502,12 @@ function applyEnvMetal(material: THREE.MeshLambertMaterial | THREE.MeshBasicMate
 		previous.call(material, shader, renderer);
 		Object.assign(shader.uniforms, { uSecond: { value: second }, uThird: { value: reflection } });
 		shader.vertexShader = shader.vertexShader
-			.replace('#include <common>', '#include <common>\nattribute float layerWeight;\nvarying float vLayerWeight;\nvarying vec2 vUvSecond;')
-			.replace('#include <uv_vertex>', '#include <uv_vertex>\n\tvLayerWeight = layerWeight;')
-			.replace('#include <project_vertex>', `#include <project_vertex>\n${BUILDING_REFLECTION}`);
+			.replace('#include <common>', '#include <common>\nattribute float layerWeight;\nattribute vec2 uvSecond;\nvarying float vLayerWeight;\nvarying vec2 vUvLayer;\nvarying vec2 vUvSecond;')
+			.replace('#include <uv_vertex>', '#include <uv_vertex>\n\tvLayerWeight = layerWeight;\n\tvUvLayer = uvSecond;')
+			.replace('#include <project_vertex>', `#include <project_vertex>\n${RAW_REFLECTION}`);
 		shader.fragmentShader = shader.fragmentShader
-			.replace('#include <common>', '#include <common>\nvarying float vLayerWeight;\nvarying vec2 vUvSecond;\nuniform sampler2D uSecond;\nuniform sampler2D uThird;')
-			.replace('#include <map_fragment>', 'vec4 layers = mix(texture2D(uSecond, vMapUv), texture2D(map, vMapUv), vLayerWeight);\n\tdiffuseColor.rgb *= layers.rgb;')
+			.replace('#include <common>', '#include <common>\nvarying float vLayerWeight;\nvarying vec2 vUvLayer;\nvarying vec2 vUvSecond;\nuniform sampler2D uSecond;\nuniform sampler2D uThird;')
+			.replace('#include <map_fragment>', 'vec4 layers = mix(texture2D(uSecond, vUvLayer), texture2D(map, vMapUv), vLayerWeight);\n\tdiffuseColor.rgb *= layers.rgb;')
 			.replace('#include <opaque_fragment>', `{
 		vec3 added = sRGBTransferOETF(layers).rgb * layers.a * sRGBTransferOETF(texture2D(uThird, vUvSecond)).rgb;
 		vec3 sum = sRGBTransferOETF(vec4(outgoingLight, 1.0)).rgb + added;
