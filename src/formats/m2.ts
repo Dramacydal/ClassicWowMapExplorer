@@ -1,3 +1,4 @@
+import { arr, firstTrackValue, keyList, standSequence, trackKeys, type Keys, type UvMotion } from './m2Tracks';
 /** Blending modes shared by M2 and WMO materials. */
 export const Blend = {
 	Opaque: 0,
@@ -41,8 +42,16 @@ export interface M2File {
 	transparency: number[];
 	/** Static colour alpha per colour slot, 0-1. */
 	colorAlpha: number[];
+	/** Static colour per colour slot (RGB 0-1). */
+	colorRgb: [number, number, number][];
+	/** Where those three change with time (as transparency, colorAlpha and colorRgb are indexed). */
+	transparencyKeys: (Keys | undefined)[];
+	colorAlphaKeys: (Keys | undefined)[];
+	colorRgbKeys: (Keys | undefined)[];
 	/** Per texture-transform combo: steady UV scroll in texture units per second (scrolling fire, water). */
 	uvScroll: ([number, number] | null)[];
+	/** Where a combo's transform is more than a steady scroll (uvScroll is then null). */
+	uvMotion: (UvMotion | undefined)[];
 	skinFdids: number[];
 	/** Sequences kept in .anim files of their own (AFID): AnimationData ID, variation, file. */
 	animFiles: { id: number; sub: number; fdid: number }[];
@@ -81,22 +90,9 @@ export interface M2Skin {
 
 const decoder = new TextDecoder();
 
-function arr(view: DataView, base: number, at: number): { count: number; offset: number } {
-	return { count: view.getUint32(base + at, true), offset: view.getUint32(base + at + 4, true) };
-}
-
-/** Reads the first value of an M2Track's first animation, or null if the track is empty. */
-function firstTrackValue(view: DataView, base: number, track: number, read: (at: number) => number): number | null {
-	const values = arr(view, base, track + 12);
-	if (values.count === 0) return null;
-	const first = arr(view, base, values.offset);
-	if (first.count === 0) return null;
-	return read(base + first.offset);
-}
-
 /**
- * Parses a chunked (MD21) M2 model: static geometry, textures and materials. Animation is
- * ignored except for the static opacity of each batch.
+ * Parses a chunked (MD21) M2 model: static geometry, textures and materials, and of the animation how each batch's
+ * opacity, colour and texture coordinates go over the Stand sequence (bones are m2Pose's).
  */
 export function parseM2(bytes: Uint8Array): M2File {
 	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -147,12 +143,19 @@ export function parseM2(bytes: Uint8Array): M2File {
 		flags: view.getUint16(b + materials.offset + i * 4, true),
 		blend: view.getUint16(b + materials.offset + i * 4 + 2, true),
 	}));
+	const stand = standSequence(view, b);
 	const combos = Array.from({ length: textureCombos.count }, (_, i) => view.getUint16(b + textureCombos.offset + i * 2, true));
 
 	// Texture weights: M2Track<fixed16> (20 bytes each), looked up through the weight combos.
 	const weightValues = Array.from({ length: weights.count }, (_, i) =>
-		firstTrackValue(view, b, weights.offset + i * 20, (at) => view.getInt16(at, true) / 32767) ?? 1);
+		firstTrackValue(view, b, weights.offset + i * 20, stand, (at) => view.getInt16(at, true) / 32767) ?? 1);
 	const transparency = Array.from({ length: weightCombos.count }, (_, i) => weightValues[view.getUint16(b + weightCombos.offset + i * 2, true)] ?? 1);
+	const fixed = (at: number) => [view.getInt16(at, true) / 32767];
+	const weightKeys = Array.from({ length: weights.count }, (_, i) => trackKeys(view, b, weights.offset + i * 20, stand, 2, 1, fixed));
+	const transparencyKeys = Array.from({ length: weightCombos.count }, (_, i) => weightKeys[view.getUint16(b + weightCombos.offset + i * 2, true)]);
+	const colorAlphaKeys = Array.from({ length: colors.count }, (_, i) => trackKeys(view, b, colors.offset + i * 40 + 20, stand, 2, 1, fixed));
+	const colorRgbKeys = Array.from({ length: colors.count }, (_, i) =>
+		trackKeys(view, b, colors.offset + i * 40, stand, 12, 3, (at) => [0, 4, 8].map((c) => view.getFloat32(at + c, true))));
 	// Texture transforms (60 bytes: translation, rotation, scale tracks), looked up through the combos.
 	// Only steady scrolling is kept: the translation's change from first to last key, per second.
 	const transforms = arr(view, b, 0x60);
@@ -163,8 +166,9 @@ export function parseM2(bytes: Uint8Array): M2File {
 		const times = arr(view, b, track - b + 4);
 		const values = arr(view, b, track - b + 12);
 		if (!times.count || !values.count) return null;
-		const t = arr(view, b, times.offset);
-		const v = arr(view, b, values.offset);
+		const list = keyList(view, b, track - b, stand, Math.min(times.count, values.count)) * 8;
+		const t = arr(view, b, times.offset + list);
+		const v = arr(view, b, values.offset + list);
 		const n = Math.min(t.count, v.count);
 		if (n < 2) return null;
 		const t0 = view.getUint32(b + t.offset, true), t1 = view.getUint32(b + t.offset + (n - 1) * 4, true);
@@ -174,7 +178,20 @@ export function parseM2(bytes: Uint8Array): M2File {
 		const perSecond = 1000 / (t1 - t0);
 		return [(x(n - 1) - x(0)) * perSecond, (y(n - 1) - y(0)) * perSecond];
 	};
-	const uvScroll = Array.from({ length: transformCombos.count }, (_, i) => scrollOf(view.getUint16(b + transformCombos.offset + i * 2, true)));
+	const floats = (count: number) => (at: number) => Array.from({ length: count }, (_, c) => view.getFloat32(at + c * 4, true));
+	/** A transform a steady scroll can't stand for: it turns, stretches, or moves other than by whole textures at a steady rate. */
+	const motionOf = (i: number): UvMotion | undefined => {
+		if (i >= transforms.count) return undefined;
+		const track = transforms.offset + i * 60;
+		const move = trackKeys(view, b, track, stand, 12, 3, floats(3), [0, 0, 0]);
+		const turn = trackKeys(view, b, track + 20, stand, 16, 4, floats(4), [0, 0, 0, 1]);
+		const size = trackKeys(view, b, track + 40, stand, 12, 3, floats(3), [1, 1, 1]);
+		const steady = !move || (move.times.length === 2 && !move.step && move.times[0] === 0 && Math.abs(move.times[1] - move.duration) < 0.05
+			&& [0, 1].every((c) => Math.abs(move.values[3 + c] - move.values[c] - Math.round(move.values[3 + c] - move.values[c])) < 0.02));
+		return turn || size || !steady ? { move, turn, size } : undefined;
+	};
+	const uvMotion = Array.from({ length: transformCombos.count }, (_, i) => motionOf(view.getUint16(b + transformCombos.offset + i * 2, true)));
+	const uvScroll = Array.from({ length: transformCombos.count }, (_, i) => (uvMotion[i] ? null : scrollOf(view.getUint16(b + transformCombos.offset + i * 2, true))));
 
 	// Collision: triangles (uint16 vertex indices) over vertices of their own, after the collision bounds.
 	const collisionIndices = arr(view, b, 0xd8);
@@ -190,7 +207,20 @@ export function parseM2(bytes: Uint8Array): M2File {
 
 	// Colours: M2Color = color track (vec3) + alpha track (fixed16), 40 bytes.
 	const colorAlpha = Array.from({ length: colors.count }, (_, i) =>
-		firstTrackValue(view, b, colors.offset + i * 40 + 20, (at) => view.getInt16(at, true) / 32767) ?? 1);
+		firstTrackValue(view, b, colors.offset + i * 40 + 20, stand, (at) => view.getInt16(at, true) / 32767) ?? 1);
+	// A colour with lists for several sequences and no key in Stand's is black to the client (MoP Classic), not white, so
+	// an additive layer keyed only for another sequence stays unseen. Not where sequence 0 stands in for a Stand not here.
+	const seqs = arr(view, b, 0x1c);
+	const atStand = stand < seqs.count && view.getUint16(b + seqs.offset + stand * 64, true) === 0;
+	const unkeyed = (track: number) => {
+		const values = arr(view, b, track + 12);
+		return atStand && values.count > 1 && arr(view, b, values.offset + keyList(view, b, track, stand, values.count) * 8).count === 0;
+	};
+	const colorRgb = Array.from({ length: colors.count }, (_, i): [number, number, number] => {
+		if (unkeyed(colors.offset + i * 40)) return [0, 0, 0];
+		const channel = (c: number) => firstTrackValue(view, b, colors.offset + i * 40, stand, (at) => view.getFloat32(at + c * 4, true)) ?? 1;
+		return [channel(0), channel(1), channel(2)];
+	});
 
 	return {
 		version,
@@ -203,7 +233,12 @@ export function parseM2(bytes: Uint8Array): M2File {
 		textureCombos: combos,
 		transparency,
 		colorAlpha,
+		colorRgb,
+		transparencyKeys,
+		colorAlphaKeys,
+		colorRgbKeys,
 		uvScroll,
+		uvMotion,
 		skinFdids: skinFdids.slice(0, Math.max(1, skinCount)),
 		animFiles,
 		skelFdid,

@@ -12,6 +12,8 @@ import { bakedLight } from './shaders/parts/bakedLight';
 import { skinning, type SkinUniforms } from './shaders/parts/skinning';
 import { time } from './shaders/parts/time';
 import { uvScroll } from './shaders/parts/uvScroll';
+import { uvMove } from './shaders/parts/uvMove';
+import { sampleKeys, uvTransform, type Keys } from '../formats/m2Tracks';
 
 export { unlitView } from './shaders/parts/bakedLight';
 export type { SkinUniforms } from './shaders/parts/skinning';
@@ -23,7 +25,7 @@ function animation(skin: SkinUniforms | null, scroll: [number, number] | null): 
 }
 
 /** The parts that draw a batch's textures as its shaders do, or none when they aren't drawn yet. */
-function layered(m: ModelMaterial, others: (THREE.Texture | null)[]): ShaderPart[] {
+function layered(m: ModelMaterial, others: (THREE.Texture | null)[], material: THREE.Material): ShaderPart[] {
 	const combiner = m.layers && COMBINERS[m.layers.pixel];
 	const coordinates = m.layers && VERTEX[m.layers.vertex];
 	if (!combiner || !coordinates) return [];
@@ -37,8 +39,46 @@ function layered(m: ModelMaterial, others: (THREE.Texture | null)[]): ShaderPart
 	const fade = !!coordinates.edgeFade && m.blend !== Blend.Opaque && m.blend !== Blend.AlphaKey;
 	const speeds = m.layers!.scrolls ?? [];
 	const scrolling = coordinates.sources.some((source, i) => i > 0 && i <= Math.max(...laid) && (source === 't1' || source === 't2') && speeds[i]);
-	const weights = { value: new THREE.Vector3(...(m.layers!.weights ?? [1, 1, 1])) };
+	const weights = { value: weightsAt(m, 0) };
+	material.userData.layerWeights = weights;
 	return [...(scrolling ? [time] : []), colour(), layers(name, combiner, coordinates, textures as THREE.Texture[], speeds, fade, weights)];
+}
+
+/** The first three textures' weights at a time. */
+function weightsAt(m: ModelMaterial, time: number, into = new THREE.Vector3()): THREE.Vector3 {
+	const [a, b, c] = [0, 1, 2].map((i) => {
+		const weight = m.layers?.weights?.[i] ?? 1;
+		return typeof weight === 'number' ? weight : sampleKeys(weight, time);
+	});
+	return into.set(a, b, c);
+}
+
+/** The part that moves the layers' textures as their transforms' keys say; a reflected layer takes none, as in the client. */
+function moved(m: ModelMaterial, layersDrawn: boolean, material: THREE.Material): ShaderPart[] {
+	const sources = (m.layers && VERTEX[m.layers.vertex]?.sources) || [];
+	const which = (m.moving ?? []).flatMap((motion, i) => (motion && sources[i] !== 'env' && (i === 0 || layersDrawn) ? [i] : []));
+	if (!which.length) return [];
+	const matrices = m.moving!.map(() => new THREE.Matrix3());
+	material.userData.uvMatrices = matrices;
+	return [uvMove(matrices, which)];
+}
+
+/** Sets a moving, fading or tinting material to its values at a time (seconds). */
+export function animateMaterial(material: THREE.Material, m: ModelMaterial, time: number): void {
+	const matrices = material.userData.uvMatrices as THREE.Matrix3[] | undefined;
+	m.moving?.forEach((motion, i) => {
+		if (motion && matrices) matrices[i].set(...uvTransform(motion, time), 0, 0, 1);
+	});
+	if (m.fading) {
+		const at = (v: Keys | number) => (typeof v === 'number' ? v : sampleKeys(v, time));
+		material.opacity = at(m.fading.weight) * at(m.fading.alpha);
+		material.visible = material.opacity > 0.004;
+	}
+	const weights = material.userData.layerWeights as THREE.IUniform<THREE.Vector3> | undefined;
+	if (weights) weightsAt(m, time, weights.value);
+	if (m.tinting) {
+		(material as THREE.MeshBasicMaterial).color.setRGB(sampleKeys(m.tinting, time, 0), sampleKeys(m.tinting, time, 1), sampleKeys(m.tinting, time, 2), THREE.SRGBColorSpace);
+	}
 }
 
 /**
@@ -56,12 +96,13 @@ export function createModelMaterial(m: ModelMaterial, texture: THREE.Texture | n
 		side: m.twoSided ? THREE.DoubleSide : THREE.FrontSide,
 		fog: !m.unfogged,
 		opacity: m.opacity,
-		transparent: m.opacity < 1,
+		transparent: m.opacity < 1 || !!m.fading,
 	};
 	const material = m.unlit ? new THREE.MeshBasicMaterial(params) : new THREE.MeshLambertMaterial(params);
 	// A building's baked light, or a model's movement: nothing has both.
-	const drawn = texture ? layered(m, others) : [];
-	const parts = baked && material instanceof THREE.MeshLambertMaterial ? [bakedLight, ...drawn] : [...animation(skin, m.uvScroll ?? null), ...drawn];
+	if (m.tint) material.color.multiply(new THREE.Color().setRGB(...m.tint, THREE.SRGBColorSpace));
+	const drawn = texture ? layered(m, others, material) : [];
+	const parts = baked && material instanceof THREE.MeshLambertMaterial ? [bakedLight, ...drawn] : [...animation(skin, m.uvScroll ?? null), ...drawn, ...(texture ? moved(m, drawn.length > 0, material) : [])];
 	assemble(material, parts);
 
 	switch (m.blend) {

@@ -9,16 +9,22 @@ import type { ModelMaterial } from './objects';
 export function m2Material(m2: Omit<M2File, 'bytes' | 'vertices'>, b: M2Batch, textures?: Readonly<Record<number, number>>): ModelMaterial | null {
 	const material = m2.materials[b.materialIndex] ?? { flags: 0, blend: 0 };
 	const texture = m2.textures[m2.textureCombos[b.textureComboIndex] ?? -1];
-	// The layer's weight by the colour slot's alpha. The batch flag 0x40 keeps the weight out of
+	// The layer's weight by the colour slot's alpha, at the start and as keyed. The batch flag 0x40 keeps the weight out of
 	// the batch's alpha, as the MoP Classic and WoW Forever clients have it: the water of the Maelstrom has it.
 	const colorAlpha = b.colorIndex >= 0 ? m2.colorAlpha[b.colorIndex] ?? 1 : 1;
+	const alphaKeys = b.colorIndex >= 0 ? m2.colorAlphaKeys[b.colorIndex] : undefined;
 	const weighed = !(b.flags & 0x40);
 	const weight = weighed ? m2.transparency[b.transparencyIndex] ?? 1 : 1;
+	const weightKeys = weighed ? m2.transparencyKeys[b.transparencyIndex] : undefined;
 	const opacity = weight * colorAlpha;
-	if (opacity <= 0.01 || b.indexCount === 0) return null;
+	const most = (weightKeys ? Math.max(...weightKeys.values) : weight) * (alphaKeys ? Math.max(...alphaKeys.values) : colorAlpha);
+	if (most <= 0.01 || b.indexCount === 0) return null;
+	const fading = weightKeys || alphaKeys ? { weight: weightKeys ?? weight, alpha: alphaKeys ?? colorAlpha } : undefined;
+	const rgb = b.colorIndex >= 0 ? m2.colorRgb[b.colorIndex] : undefined;
 	const shaders = b.textureCount <= 4 && (b.shaderId !== 0 || m2.version > 264) ? m2Shaders(b.shaderId, b.textureCount) : null;
 	// A masked crossfade's mask, on the second coordinates, goes by the fourth transform.
 	const transforms = shaders?.pixel === 'Combiners_Mod_Masked_Dual_Crossfade' ? [0, 3] : [0, 1, 2].slice(0, b.textureCount);
+	const motions = transforms.map((slot) => m2.uvMotion[b.uvAnimationIndex + slot]);
 	// Runtime textures we can't resolve (hair, capes, ...): hide the part rather than draw it grey.
 	if (textures && texture && texture.type !== 0 && !textures[texture.type]) return null;
 	const others = Array.from({ length: Math.max(0, b.textureCount - 1) }, (_, k) => m2.textures[m2.textureCombos[b.textureComboIndex + 1 + k] ?? -1]);
@@ -37,13 +43,17 @@ export function m2Material(m2: Omit<M2File, 'bytes' | 'vertices'>, b: M2Batch, t
 		unlit: !!(material.flags & M2_MATERIAL_UNLIT),
 		unfogged: !!(material.flags & M2_MATERIAL_UNFOGGED),
 		opacity: weighs ? opacity : 1,
+		tint: rgb?.some((c) => c < 0.999) ? rgb : undefined,
+		fading: weighs ? fading : undefined,
+		tinting: b.colorIndex >= 0 ? m2.colorRgbKeys[b.colorIndex] : undefined,
+		moving: motions.some(Boolean) ? motions : undefined,
 		uvScroll: m2.uvScroll[b.uvAnimationIndex] ?? undefined,
 		layers: alone ? { ...shaders!, textures: [] } : several ? {
 			...shaders!,
 			textures: others.map((t) => t.fdid),
 			scrolls: transforms.map((slot) => m2.uvScroll[b.uvAnimationIndex + slot] ?? undefined),
 			// The client's formulas take the textures' own weights only for a batch flagged 0x40, else 1.
-			weights: [0, 1, 2].map((k) => (weighed ? 1 : m2.transparency[b.transparencyIndex + k] ?? 1)),
+			weights: [0, 1, 2].map((k) => (weighed ? 1 : m2.transparencyKeys[b.transparencyIndex + k] ?? m2.transparency[b.transparencyIndex + k] ?? 1)),
 		} : undefined,
 	};
 }

@@ -10,7 +10,12 @@ const model = (more: Partial<M2File> = {}) => ({
 	textureCombos: [0, 1, 2],
 	transparency: [0.5],
 	colorAlpha: [0.5],
+	colorRgb: [[0.2, 0.4, 0.6]],
+	transparencyKeys: [],
+	colorAlphaKeys: [],
+	colorRgbKeys: [],
 	uvScroll: [],
+	uvMotion: [],
 	...more,
 }) as unknown as M2File;
 const batch = (more: Partial<M2Batch> = {}) => ({ flags: 0, indexCount: 3, materialIndex: 0, textureComboIndex: 0, textureCount: 1, shaderId: 0, colorIndex: -1, transparencyIndex: 0, uvAnimationIndex: 0xffff, ...more }) as M2Batch;

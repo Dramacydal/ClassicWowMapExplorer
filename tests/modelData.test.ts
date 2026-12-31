@@ -1,8 +1,14 @@
 import { expect, test } from 'bun:test';
 import type { ModelData, ModelMaterial } from '../src/explorer/objects';
-import { batchTextures, modelGeometry, otherTextures } from '../src/viewer/modelData';
+import { batchTextures, changesWithTime, modelGeometry, otherTextures } from '../src/viewer/modelData';
 
 const material = (more: Partial<ModelMaterial> = {}): ModelMaterial => ({ texture: 1, blend: 0, twoSided: false, unlit: false, unfogged: false, opacity: 1, ...more });
+const keys = { times: [0, 1], values: [0, 1], stride: 1, duration: 2 };
+
+test('a material changes with time when a texture moves, or its opacity, colour or a weight is keyed', () => {
+	expect([material({ moving: [{}] }), material({ fading: { weight: 1, alpha: keys } }), material({ tinting: keys }), material({ layers: { pixel: 'Combiners_Mod', vertex: 'Diffuse_T1', textures: [], weights: [1, keys] } })].map(changesWithTime)).toEqual([true, true, true, true]);
+	expect([material(), material({ uvScroll: [1, 0] }), material({ layers: { pixel: 'Combiners_Mod', vertex: 'Diffuse_T1', textures: [], weights: [1, 0.5] } })].map(changesWithTime)).toEqual([false, false, false]);
+});
 
 test('a batch\'s textures are its first and those its shader adds', () => {
 	expect(batchTextures(material({ layers: { pixel: 'Combiners_Mod_Mod', vertex: 'Diffuse_T1_T2', textures: [2, 3] } }))).toEqual([1, 2, 3]);

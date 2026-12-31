@@ -1,3 +1,4 @@
+import type { ModelBatch } from '../explorer/objects';
 import * as THREE from 'three';
 import type { CharacterOutfit } from '../explorer/spawns';
 import type { CharacterModel } from '../explorer/world';
@@ -6,8 +7,9 @@ import { ANIM } from '../formats/m2Pose';
 import type { AsyncStorageApi } from '../worker/protocol';
 import type { LoadedEmitter, EmitterSource } from './particles';
 import { EMOTE_CLIPS, isPose, type Emote } from './emotes';
-import { createModelMaterial, createSkinnedDepthMaterial, type SkinUniforms } from './modelMaterials';
-import { batchTextures, modelGeometry, otherTextures } from './modelData';
+import { animateMaterial, createModelMaterial, createSkinnedDepthMaterial, type SkinUniforms } from './modelMaterials';
+import { liquidTime } from './terrainMaterials';
+import { batchTextures, changesWithTime, modelGeometry, otherTextures } from './modelData';
 import { useShadows } from './shadows';
 import { TextureCache } from './textureCache';
 import { angleDelta, RUN_SPEED, SWIM_BACK_SPEED, SWIM_SPEED, WALK_SPEED, type WalkControls } from './walkControls';
@@ -331,6 +333,7 @@ interface LoadedModel {
 	held: HeldEmitter[];
 	bones: number;
 	boneData: Float32Array;
+	changing: (readonly [THREE.Material, ModelBatch['material']])[];
 	/** Tells this model's emitters from another's to the particle system. */
 	id: number;
 	group: THREE.Group;
@@ -465,7 +468,9 @@ export class Character {
 			const rest = animator.boneMatrix(e.bone!, a.data, a.bones, new THREE.Matrix4(), stand.row);
 			return [{ loaded: { def: { ...e, scale: { ...e.scale, values: e.scale.values.map((v) => v * TORCH_SIZE) }, alpha: { ...e.alpha, values: e.alpha.values.map((v) => v * TORCH_ALPHA) } }, texture }, bone: e.bone!, frame: new THREE.Matrix4().fromArray(e.frame), rest: rest.invert() }];
 		});
-		return { group, mesh, animator, textures: ids, boneTexture, height: data.height, held, bones: a.bones, boneData: a.data, id: ++modelCount };
+		// Those whose textures move, or whose opacity or colour change, are set each frame.
+		const changing = batches.flatMap((b, i) => (changesWithTime(b.material) ? [[materials[i], b.material] as const] : []));
+		return { group, mesh, animator, changing, textures: ids, boneTexture, height: data.height, held, bones: a.bones, boneData: a.data, id: ++modelCount };
 	}
 
 	private disposeModel(model: LoadedModel): void {
@@ -534,6 +539,7 @@ export class Character {
 		const yaw = walker.facing + this.bodyTurn;
 		if (model) {
 			model.animator.update(dt, walker);
+			for (const [material, m] of model.changing) animateMaterial(material, m, liquidTime.value);
 			const tilt = swimTilt(walker, model.animator);
 			this.tilt += (tilt - this.tilt) * (1 - Math.exp(-dt * SWIM_TILT_RATE));
 			model.group.matrix.makeTranslation(walker.position).multiply(MODEL_BASIS).multiply(new THREE.Matrix4().makeRotationZ(yaw));

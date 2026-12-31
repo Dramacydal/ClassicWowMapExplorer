@@ -3,6 +3,7 @@ import { MeshBVH } from 'three-mesh-bvh';
 import type { CascStorage } from '../casc/storage';
 import { chunks } from '../formats/chunks';
 import { Blend, parseM2, parseSkin, type M2File, type M2Skin } from '../formats/m2';
+import type { Keys, UvMotion } from '../formats/m2Tracks';
 import type { PixelShader, VertexShader } from '../formats/m2Shaders';
 import { m2Material } from './m2Material';
 import { ANIM, attachmentPoints, externalSequences, m2Skeleton, sequenceAnimation, skelSkeleton, skinVertex, standAnimation, standPose, type AnimationClip, type AttachmentPoint, type BoneAnimation, type Skeleton } from '../formats/m2Pose';
@@ -51,12 +52,20 @@ export interface ModelMaterial {
 	opacity: number;
 	/** Steady texture scroll in texture units per second (fire, lava, waterfalls). */
 	uvScroll?: [number, number];
+	/** A colour the textures are multiplied by (sRGB 0-1); none is white. */
+	tint?: [number, number, number];
+	/** The opacity's two factors where either changes with time; opacity is then its value at the start. */
+	fading?: { weight: Keys | number; alpha: Keys | number };
+	/** The tint where it changes with time. */
+	tinting?: Keys;
+	/** Each texture's transform, where it is more than the steady scrolls. */
+	moving?: (UvMotion | undefined)[];
 	/**
 	 * Textures drawn as the client's shaders of these names do: several, or one that is reflected or faded edge-on.
 	 * textures: those after the first (file IDs), laid as the vertex shader says. scrolls: what scrolls each of its
 	 * coordinates. weights: the first three textures' weights, by which some shaders add or crossfade them.
 	 */
-	layers?: { pixel: PixelShader; vertex: VertexShader; textures: number[]; scrolls?: ([number, number] | undefined)[]; weights?: number[] };
+	layers?: { pixel: PixelShader; vertex: VertexShader; textures: number[]; scrolls?: ([number, number] | undefined)[]; weights?: (number | Keys)[] };
 	/** Never drawn: a building's collision-only triangles, there to be walked on and bumped into. */
 	collision?: true;
 	/** Buildings: the TerrainType it's made of, for what footsteps on it sound like (0 none). */

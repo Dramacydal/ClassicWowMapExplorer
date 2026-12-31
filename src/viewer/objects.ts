@@ -4,8 +4,8 @@ import type { ModelData, ModelMaterial, ObjectKind, Placement, WmoAreas } from '
 import { WMO_GROUP_EXTERIOR, WMO_GROUP_NOT_A_ROOM } from '../formats/wmo';
 import type { SpawnInfo } from '../explorer/spawns';
 import type { AsyncStorageApi } from '../worker/protocol';
-import { createModelMaterial, createSkinnedDepthMaterial, type SkinUniforms } from './modelMaterials';
-import { batchTextures, modelGeometry, otherTextures } from './modelData';
+import { animateMaterial, createModelMaterial, createSkinnedDepthMaterial, type SkinUniforms } from './modelMaterials';
+import { batchTextures, changesWithTime, modelGeometry, otherTextures } from './modelData';
 import { applyWalkable } from './walkable';
 import { UNSEEN_OPACITY, WALL_MATERIAL, WMO_NEAR, bareTriangles, doodadNear, surfaceTree, type IndexRange } from './invisibleWalls';
 import { Blend } from '../formats/m2';
@@ -439,6 +439,7 @@ export class ObjectManager {
 		}
 		this.moved.clear();
 		perf.time('movers', () => this.moveCreatures(dt, cull));
+		for (const [material, m] of this.animated) animateMaterial(material, m, liquidTime.value);
 		perf.time('particles', () => this.particles.update(dt, this.nearbyEmitters()));
 		// Not a time: the live particle count, averaged the same way.
 		perf.record('particles.alive', this.particles.count);
@@ -962,6 +963,9 @@ export class ObjectManager {
 	private readonly sharedMaterials = new Map<string, { material: THREE.Material; refs: number }>();
 	private readonly sharedKeys = new WeakMap<THREE.Material, string>();
 
+	/** Materials whose textures, opacity or colour change with time, and what says how. */
+	private readonly animated = new Map<THREE.Material, ModelMaterial>();
+
 	private acquireMaterial(building: boolean, m: ModelMaterial, texture: THREE.Texture | null, baked: boolean, skin: SkinUniforms | null, others: (THREE.Texture | null)[]): THREE.Material {
 		const create = () => {
 			const material = createModelMaterial(m, texture, baked, skin, others);
@@ -969,9 +973,15 @@ export class ObjectManager {
 			if (building) applyWalkable(material);
 			return material;
 		};
+		if (changesWithTime(m)) {
+			// Its own, set each frame.
+			const material = create();
+			this.animated.set(material, m);
+			return material;
+		}
 		if (skin || m.uvScroll || m.layers?.scrolls?.some(Boolean) || m.collision) return create();
 		// Everything createModelMaterial (and applyWalkable) goes by.
-		const key = `${building ? 1 : 0}:${texture?.id ?? 0}:${baked ? 1 : 0}:${m.blend}:${m.twoSided ? 1 : 0}:${m.unlit ? 1 : 0}:${m.unfogged ? 1 : 0}:${m.opacity}:${m.layers ? `${m.layers.pixel},${m.layers.vertex},${others.map((t) => t?.id ?? 0)},${m.layers.weights ?? ''}` : ''}`;
+		const key = `${building ? 1 : 0}:${texture?.id ?? 0}:${baked ? 1 : 0}:${m.blend}:${m.twoSided ? 1 : 0}:${m.unlit ? 1 : 0}:${m.unfogged ? 1 : 0}:${m.opacity}:${m.tint ?? ''}:${m.layers ? `${m.layers.pixel},${m.layers.vertex},${others.map((t) => t?.id ?? 0)},${m.layers.weights ?? ''}` : ''}`;
 		let shared = this.sharedMaterials.get(key);
 		if (!shared) {
 			shared = { material: create(), refs: 0 };
@@ -986,6 +996,7 @@ export class ObjectManager {
 		const key = this.sharedKeys.get(material);
 		const shared = key === undefined ? undefined : this.sharedMaterials.get(key);
 		if (!shared) {
+			this.animated.delete(material);
 			material.dispose();
 			return;
 		}

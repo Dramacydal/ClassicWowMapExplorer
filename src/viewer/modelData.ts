@@ -31,3 +31,8 @@ export function otherTextures(m: ModelMaterial): number[] {
 export function batchTextures(m: ModelMaterial): number[] {
 	return [m.texture, ...otherTextures(m)];
 }
+
+/** Whether the material has to be set each frame (see animateMaterial). */
+export function changesWithTime(m: ModelMaterial): boolean {
+	return !!(m.moving || m.fading || m.tinting || m.layers?.weights?.some((w) => typeof w !== 'number'));
+}
