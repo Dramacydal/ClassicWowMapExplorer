@@ -5,6 +5,7 @@ import { WMO_GROUP_EXTERIOR, WMO_GROUP_NOT_A_ROOM } from '../formats/wmo';
 import type { SpawnInfo } from '../explorer/spawns';
 import type { AsyncStorageApi } from '../worker/protocol';
 import { createModelMaterial, createSkinnedDepthMaterial, type SkinUniforms } from './modelMaterials';
+import { modelGeometry } from './modelData';
 import { applyWalkable } from './walkable';
 import { UNSEEN_OPACITY, WALL_MATERIAL, WMO_NEAR, bareTriangles, doodadNear, surfaceTree, type IndexRange } from './invisibleWalls';
 import { Blend } from '../formats/m2';
@@ -574,16 +575,10 @@ export class ObjectManager {
 			return texture ? [{ def, texture }] : [];
 		});
 
-		const geometry = new THREE.BufferGeometry();
-		geometry.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
-		geometry.setAttribute('normal', new THREE.BufferAttribute(data.normals, 3));
-		geometry.setAttribute('uv', new THREE.BufferAttribute(data.uvs, 2));
-		if (data.baked) geometry.setAttribute('baked', new THREE.BufferAttribute(data.baked, 4));
+		const geometry = modelGeometry(data);
 		let skin: SkinUniforms | null = null;
 		if (data.animation) {
 			const a = data.animation;
-			geometry.setAttribute('boneIndex', new THREE.BufferAttribute(a.boneIndex, 4));
-			geometry.setAttribute('boneWeight', new THREE.BufferAttribute(a.boneWeight, 4, true));
 			const frames = a.clips.reduce((n, c) => Math.max(n, c.row + c.frames), 0);
 			skin = {
 				uBoneTex: { value: this.acquireBones(a.key, a.data, a.bones, frames) },
@@ -594,7 +589,6 @@ export class ObjectManager {
 			if (walk?.steps?.length) entry.walk = { duration: walk.duration, steps: walk.steps };
 			entry.depthMaterial = createSkinnedDepthMaterial(skin);
 		}
-		geometry.setIndex(new THREE.BufferAttribute(data.indices, 1));
 		const batches = [...data.batches].sort((a, b) => a.order - b.order);
 		entry.grounds = batches.map((b) => b.material.ground ?? 0);
 		entry.footstep = data.footstep ?? 0;

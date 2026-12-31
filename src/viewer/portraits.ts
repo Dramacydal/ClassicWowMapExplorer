@@ -4,6 +4,7 @@ import { ANIM } from '../formats/m2Pose';
 import type { AsyncStorageApi } from '../worker/protocol';
 import type { CharacterLook } from './character';
 import { createModelMaterial, type SkinUniforms } from './modelMaterials';
+import { modelGeometry } from './modelData';
 import { terrainShadowUniforms } from './terrainShadow';
 import { TextureCache } from './textureCache';
 import { supportsCompressedTextures } from './textures';
@@ -48,18 +49,12 @@ export class Portraits {
 		const loaded = await this.storage.loadCharacter(look.race, look.sex, look.hd, look.look, [ANIM.Stand], look.outfit, false);
 		if (!loaded) return null;
 		const data = loaded.model;
-		const geometry = new THREE.BufferGeometry();
-		geometry.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
-		geometry.setAttribute('normal', new THREE.BufferAttribute(data.normals, 3));
-		geometry.setAttribute('uv', new THREE.BufferAttribute(data.uvs, 2));
-		geometry.setIndex(new THREE.BufferAttribute(data.indices, 1));
+		const geometry = modelGeometry(data);
 		const a = data.animation;
 		let boneTexture: THREE.DataTexture | null = null;
 		let skin: SkinUniforms | null = null;
 		let standRow = -1;
 		if (a) {
-			geometry.setAttribute('boneIndex', new THREE.BufferAttribute(a.boneIndex, 4));
-			geometry.setAttribute('boneWeight', new THREE.BufferAttribute(a.boneWeight, 4, true));
 			boneTexture = new THREE.DataTexture(a.data, a.bones * 3, a.data.length / (a.bones * 12), THREE.RGBAFormat, THREE.FloatType);
 			boneTexture.magFilter = boneTexture.minFilter = THREE.NearestFilter;
 			boneTexture.needsUpdate = true;

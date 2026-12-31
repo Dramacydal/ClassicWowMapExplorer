@@ -7,6 +7,7 @@ import type { AsyncStorageApi } from '../worker/protocol';
 import type { LoadedEmitter, EmitterSource } from './particles';
 import { EMOTE_CLIPS, isPose, type Emote } from './emotes';
 import { createModelMaterial, createSkinnedDepthMaterial, type SkinUniforms } from './modelMaterials';
+import { modelGeometry } from './modelData';
 import { useShadows } from './shadows';
 import { TextureCache } from './textureCache';
 import { angleDelta, RUN_SPEED, SWIM_BACK_SPEED, SWIM_SPEED, WALK_SPEED, type WalkControls } from './walkControls';
@@ -424,13 +425,7 @@ export class Character {
 	/** Geometry, textures, the bone texture of every clip, and materials posed by the animator. */
 	private async build({ model: data }: CharacterModel): Promise<LoadedModel> {
 		const a = data.animation!;
-		const geometry = new THREE.BufferGeometry();
-		geometry.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
-		geometry.setAttribute('normal', new THREE.BufferAttribute(data.normals, 3));
-		geometry.setAttribute('uv', new THREE.BufferAttribute(data.uvs, 2));
-		geometry.setAttribute('boneIndex', new THREE.BufferAttribute(a.boneIndex, 4));
-		geometry.setAttribute('boneWeight', new THREE.BufferAttribute(a.boneWeight, 4, true));
-		geometry.setIndex(new THREE.BufferAttribute(data.indices, 1));
+		const geometry = modelGeometry(data);
 		const rows = a.data.length / (a.bones * 12);
 		// Three RGBA texels per bone (the rows of its 3x4 matrix), one texel row per frame.
 		const boneTexture = new THREE.DataTexture(a.data, a.bones * 3, rows, THREE.RGBAFormat, THREE.FloatType);
