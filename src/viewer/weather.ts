@@ -98,6 +98,7 @@ void main() {
 	}
 	if (a < 0.01) discard;
 	gl_FragColor = vec4(uColor, a);
+	#include <colorspace_fragment>
 }
 `;
 

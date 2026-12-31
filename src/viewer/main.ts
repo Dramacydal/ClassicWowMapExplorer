@@ -898,6 +898,7 @@ function setUpView(viewer: Viewer): void {
 			minimap: () => `Minimap ${onOff(s.minimap)}`,
 			cinematic: () => (s.cinematic ? 'Cinematic camera: turning glides after the mouse' : 'Cinematic camera off'),
 			grading: () => `Colour grading ${onOff(s.grading)}`,
+			clientBlend: () => `Client-style blending ${onOff(s.clientBlend)}`,
 			shadows: () => `Shadows ${onOff(s.shadows)}`,
 			fog: () => `Fog and sun shafts ${onOff(s.fog)}`,
 			zoneLights: () => `Zone lights ${onOff(s.zoneLights)}`,

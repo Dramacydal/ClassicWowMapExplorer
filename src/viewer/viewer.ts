@@ -37,6 +37,7 @@ import { GroundDistancePass, SeaFloorPass } from './groundDistance';
 import { ViewOcclusion } from './occlusion';
 import { UploadQueue } from './gpuUploads';
 import { PostPass, type FogSettings } from './post';
+import { colourMode } from './shaders/colour';
 import { commonShadowStandIns, installShadowGroups, setShadowLight, shadowStandIns } from './shadows';
 import { TerrainShadowPass } from './terrainShadow';
 import { animateFlipbooks, flipbooks, liquidBelowStandIns, liquidKindOf, liquidMaterials, liquidTime, seaMask, setLiquidLooks, setLiquidsFromBelow } from './terrainMaterials';
@@ -210,6 +211,8 @@ export interface ViewSettings {
 	cinematic: boolean;
 	/** The game's colour grading for each zone and time of day (B). */
 	grading: boolean;
+	/** See-through things blend as in the open product's client (Shift+B): on sRGB-encoded colours, or on linear ones in WoW Forever. */
+	clientBlend: boolean;
 	/** The sun and moon cast shadows (X). */
 	shadows: boolean;
 	/** Fog lying in the valleys, lit by the sun where it reaches it (Z). */
@@ -568,6 +571,7 @@ export class Viewer {
 		this.seaFloorPass = new SeaFloorPass(this.renderer);
 		// Antialiased there rather than on the canvas.
 		this.post = new PostPass(this.renderer, storage);
+		this.post.srgbBlend = !colourMode.linear;
 		this.nameplates = plateContainer ? new Nameplates(this.post.sceneDepth) : null;
 		this.uploads = new UploadQueue(this.renderer);
 		this.terrainShadow = new TerrainShadowPass(this.renderer);
@@ -951,6 +955,7 @@ export class Viewer {
 			mapNames: this.mapLabels?.enabled ?? false,
 			cinematic: this.controls.cinematic,
 			grading: this.post.gradingOn,
+			clientBlend: this.post.srgbBlend !== colourMode.linear,
 			shadows: this.shadowsOn,
 			fog: this.post.fogOn,
 			zoneLights: this.zoneLightsOn,
@@ -986,6 +991,7 @@ export class Viewer {
 		if (next.mapNames !== undefined && this.mapLabels) this.mapLabels.enabled = next.mapNames;
 		if (next.cinematic !== undefined) this.controls.cinematic = next.cinematic;
 		if (next.grading !== undefined) this.post.gradingOn = next.grading;
+		if (next.clientBlend !== undefined) this.post.srgbBlend = next.clientBlend !== colourMode.linear;
 		if (next.shadows !== undefined) this.setShadows(next.shadows);
 		if (next.fog !== undefined) this.post.fogOn = next.fog;
 		if (next.zoneLights !== undefined) {
@@ -1518,7 +1524,7 @@ export class Viewer {
 				KeyF: { side: s.side === 'alliance' ? 'horde' : 'alliance' },
 				KeyV: { clutter: !s.clutter },
 				KeyJ: { cinematic: !s.cinematic },
-				KeyB: { grading: !s.grading },
+				KeyB: e.shiftKey ? { clientBlend: !s.clientBlend } : { grading: !s.grading },
 				// Walking, X sinks in water instead.
 				...(this.walker.active ? {} : { KeyX: { shadows: !s.shadows } }),
 				KeyZ: { fog: !s.fog },

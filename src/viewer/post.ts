@@ -113,6 +113,8 @@ uniform sampler2D uScene;
 uniform sampler2D uDepth;
 uniform sampler2D uLut;
 uniform float uGrading;
+// The frame holds sRGB-encoded colours (see PostPass.srgbBlend).
+uniform float uEncoded;
 uniform float uFogOn;
 uniform mat4 uInvProjection;
 uniform mat4 uCameraWorld;
@@ -137,6 +139,11 @@ varying vec2 vUv;
 vec3 toSrgb(vec3 c) {
 	c = clamp(c, 0.0, 1.0);
 	return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
+}
+
+vec3 toLinear(vec3 c) {
+	c = clamp(c, 0.0, 1.0);
+	return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));
 }
 
 // The table's two blue slices around the colour, each sampled bilinearly in red and green.
@@ -199,6 +206,7 @@ float noise(vec2 p) {
 
 void main() {
 	vec3 color = texture2D(uScene, vUv).rgb;
+	if (uEncoded > 0.5) color = toLinear(color);
 	if (uFogOn > 0.5) {
 		float depth = texture2D(uDepth, vUv).r;
 		#ifdef USE_REVERSED_DEPTH_BUFFER
@@ -286,6 +294,7 @@ export class PostPass {
 		uScene: { value: null as THREE.Texture | null },
 		uLut: { value: null as THREE.Texture | null },
 		uGrading: { value: 1 },
+		uEncoded: { value: 0 },
 		uDepth: { value: null as THREE.Texture | null },
 		uFogOn: { value: 1 },
 		uInvProjection: { value: new THREE.Matrix4() },
@@ -346,6 +355,26 @@ export class PostPass {
 
 	set gradingOn(on: boolean) {
 		this.uniforms.uGrading.value = on ? 1 : 0;
+	}
+
+	/**
+	 * Whether the scene is drawn sRGB-encoded, so that see-through things blend on encoded colours instead of
+	 * linear ones. Three draws into a target that way, fog and background too, when it is marked as XR's.
+	 *
+	 * A hack: isXRRenderTarget is three's own, not part of its interface, and it is the only way found here to have every
+	 * material write sRGB into a target. After updating three, check that Shift+B still changes how water and glows look;
+	 * if the flag is no longer heeded, nothing fails, the Classic clients just blend on linear colours again. Needed until
+	 * the Classic clients are drawn wholly on encoded colours, as they compute (which takes lighting and fog of our own in
+	 * place of three's, for everything in the scene) and WoW Forever gives no choice of blending on encoded ones.
+	 */
+	get srgbBlend(): boolean {
+		return this.uniforms.uEncoded.value > 0.5;
+	}
+
+	set srgbBlend(on: boolean) {
+		this.uniforms.uEncoded.value = on ? 1 : 0;
+		(this.target as THREE.WebGLRenderTarget & { isXRRenderTarget?: boolean }).isXRRenderTarget = on;
+		this.target.texture.colorSpace = on ? THREE.SRGBColorSpace : THREE.NoColorSpace;
 	}
 
 	/** Whether there's height fog and sun shafts (the setting). */
