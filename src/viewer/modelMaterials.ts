@@ -7,6 +7,7 @@ import { assemble, type ShaderPart } from './shaders/assemble';
 import { colour } from './shaders/colour';
 import { COMBINERS, textureCount } from './shaders/combiners';
 import { VERTEX } from './shaders/vertex';
+import { premultipliedFog } from './shaders/parts/premultipliedFog';
 import { layers } from './shaders/parts/layers';
 import { bakedLight } from './shaders/parts/bakedLight';
 import { billboard } from './shaders/parts/billboard';
@@ -104,7 +105,7 @@ export function createModelMaterial(m: ModelMaterial, texture: THREE.Texture | n
 	if (m.tint) material.color.multiply(new THREE.Color().setRGB(...m.tint, THREE.SRGBColorSpace));
 	const drawn = texture ? layered(m, others, material) : [];
 	const parts = baked && material instanceof THREE.MeshLambertMaterial ? [bakedLight, ...drawn] : [...animation(skin, m.uvScroll ?? null), ...(m.billboard ? [billboard] : []), ...drawn, ...(texture ? moved(m, drawn.length > 0, material) : [])];
-	assemble(material, parts);
+	assemble(material, m.blend === Blend.BlendAdd ? [...parts, premultipliedFog] : parts);
 
 	switch (m.blend) {
 		case Blend.Opaque:
@@ -118,10 +119,17 @@ export function createModelMaterial(m: ModelMaterial, texture: THREE.Texture | n
 			break;
 		case Blend.NoAlphaAdd:
 		case Blend.Add:
-		case Blend.BlendAdd:
 			material.transparent = true;
 			material.depthWrite = false;
 			material.blending = THREE.AdditiveBlending;
+			break;
+		case Blend.BlendAdd:
+			// The colour is added whole and the alpha only dims what's behind (wowdev.wiki/Rendering, EGxBlend).
+			material.transparent = true;
+			material.depthWrite = false;
+			material.blending = THREE.CustomBlending;
+			material.blendSrc = THREE.OneFactor;
+			material.blendDst = THREE.OneMinusSrcAlphaFactor;
 			break;
 		case Blend.Mod:
 		case Blend.Mod2x:

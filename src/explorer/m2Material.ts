@@ -1,4 +1,4 @@
-import { M2_MATERIAL_TWO_SIDED, M2_MATERIAL_UNFOGGED, M2_MATERIAL_UNLIT, type M2Batch, type M2File } from '../formats/m2';
+import { Blend, M2_MATERIAL_TWO_SIDED, M2_MATERIAL_UNFOGGED, M2_MATERIAL_UNLIT, type M2Batch, type M2File } from '../formats/m2';
 import { m2Shaders } from '../formats/m2Shaders';
 import type { ModelMaterial } from './objects';
 
@@ -40,12 +40,15 @@ export function m2Material(m2: Omit<M2File, 'bytes' | 'vertices'>, b: M2Batch, t
 		texture: !texture ? 0 : texture.type === 0 ? texture.fdid : textures?.[texture.type] ?? 0,
 		blend: material.blend,
 		twoSided: !!(material.flags & M2_MATERIAL_TWO_SIDED),
-		unlit: !!(material.flags & M2_MATERIAL_UNLIT),
+		// The client lights no model's Mod or Mod2x, whatever its flag says (wowdev.wiki/M2/Rendering, Lighting Modes).
+		unlit: !!(material.flags & M2_MATERIAL_UNLIT) || material.blend === Blend.Mod || material.blend === Blend.Mod2x,
 		unfogged: !!(material.flags & M2_MATERIAL_UNFOGGED),
 		opacity: weighs ? opacity : 1,
-		tint: rgb?.some((c) => c < 0.999) ? rgb : undefined,
+		// Mod and Mod2x have a colour of the client's own instead of the batch's: white, and half (which its doubling
+		// blend turns into a plain multiply).
+		tint: material.blend === Blend.Mod2x ? [0.5, 0.5, 0.5] : material.blend !== Blend.Mod && rgb?.some((c) => c < 0.999) ? rgb : undefined,
 		fading: weighs ? fading : undefined,
-		tinting: b.colorIndex >= 0 ? m2.colorRgbKeys[b.colorIndex] : undefined,
+		tinting: b.colorIndex >= 0 && material.blend !== Blend.Mod && material.blend !== Blend.Mod2x ? m2.colorRgbKeys[b.colorIndex] : undefined,
 		moving: motions.some(Boolean) ? motions : undefined,
 		uvScroll: m2.uvScroll[b.uvAnimationIndex] ?? undefined,
 		layers: alone ? { ...shaders!, textures: [] } : several ? {

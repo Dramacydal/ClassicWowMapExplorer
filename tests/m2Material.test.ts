@@ -30,6 +30,13 @@ test('a batch with nothing to show is left out', () => {
 	expect(m2Material(model(), batch({ indexCount: 0 }))).toBeNull();
 });
 
+test('Mod is white and unlit, Mod2x half and unlit, others take the batch\'s colour', () => {
+	const at = (blend: number) => m2Material(model(), batch({ materialIndex: blend, colorIndex: 0 }))!;
+	expect([at(Blend.Mod).unlit, at(Blend.Mod).tint]).toEqual([true, undefined]);
+	expect([at(Blend.Mod2x).unlit, at(Blend.Mod2x).tint]).toEqual([true, [0.5, 0.5, 0.5]]);
+	expect([at(Blend.Add).unlit, at(Blend.Add).tint]).toEqual([false, [0.2, 0.4, 0.6]]);
+});
+
 test('a texture given at run time is taken from the look, and the batch hidden without it', () => {
 	expect(m2Material(model(), batch({ textureComboIndex: 2 }), { 11: 500 })!.texture).toBe(500);
 	expect(m2Material(model(), batch({ textureComboIndex: 2 }), {})).toBeNull();
