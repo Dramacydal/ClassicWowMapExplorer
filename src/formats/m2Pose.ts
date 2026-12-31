@@ -238,6 +238,47 @@ const nlerp = (a: Quat, b: Quat, f: number): Quat => {
 	return q.map((v) => v / len) as Quat;
 };
 
+/**
+ * Bone flags of a billboard, which the game turns to the camera: whole (spherical), or about its model X, Y or Z axis
+ * alone. Their codes, as the `billboard` vertex attribute has them, are 2 to 5 in this order: a geometry without the
+ * attribute reads 1 in its place, which must mean none.
+ */
+const BILLBOARD_FLAGS = [0x8, 0x10, 0x20, 0x40];
+const SPHERICAL_BILLBOARD = 0x8;
+
+/** For each bone, the billboard it is or hangs under: that bone's pivot and code. Null for the rest. */
+export function billboardBones(skeleton: Skeleton): ({ pivot: [number, number, number]; code: number } | null)[] {
+	const { view, base, offset, count } = skeleton.bones;
+	const at = (b: number) => base + offset + b * BONE_SIZE;
+	return Array.from({ length: count }, (_, bone) => {
+		for (let b = bone, depth = 0; b >= 0 && b < count && depth < 256; b = view.getInt16(at(b) + 8, true), depth++) {
+			const found = BILLBOARD_FLAGS.findIndex((flag) => view.getUint32(at(b) + 4, true) & flag);
+			const code = found + 2;
+			if (found >= 0) return { pivot: [0, 4, 8].map((k) => view.getFloat32(at(b) + 76 + k, true)) as [number, number, number], code };
+		}
+		return null;
+	});
+}
+
+/**
+ * A bone that faces the camera whole keeps only its own turn, as the client has it: the turns of the bones it hangs from
+ * give way to the camera's (see viewer/shaders/parts/billboard.ts). Its pivot goes where they carry it, and it keeps
+ * their scale.
+ */
+function ownTurn(posed: Mat4, own: Mat4, pivot: Vec3): Mat4 {
+	const out = own.slice();
+	for (let c = 0; c < 12; c += 4) {
+		const length = Math.hypot(own[c], own[c + 1], own[c + 2]);
+		const scale = length > 0 ? Math.hypot(posed[c], posed[c + 1], posed[c + 2]) / length : 0;
+		for (let k = 0; k < 3; k++) out[c + k] = own[c + k] * scale;
+	}
+	for (let k = 0; k < 3; k++) {
+		const carried = posed[k] * pivot[0] + posed[4 + k] * pivot[1] + posed[8 + k] * pivot[2] + posed[12 + k];
+		out[12 + k] = carried - (out[k] * pivot[0] + out[4 + k] * pivot[1] + out[8 + k] * pivot[2]);
+	}
+	return out;
+}
+
 /** Bone matrices (bind space -> posed model space) at time t (ms) of the Stand sequence. */
 function poseAt(s: StandSequence, t: number): Mat4[] {
 	const { view, base, offset, count } = s.skeleton.bones;
@@ -273,7 +314,9 @@ function poseAt(s: StandSequence, t: number): Mat4[] {
 		const cached = global[b];
 		if (cached) return cached;
 		const p = parents[b];
-		const m = p >= 0 && p < count && p !== b && depth < 256 ? multiply(resolve(p, depth + 1), local[b]) : local[b];
+		let m = p >= 0 && p < count && p !== b && depth < 256 ? multiply(resolve(p, depth + 1), local[b]) : local[b];
+		const o = base + offset + b * BONE_SIZE;
+		if (view.getUint32(o + 4, true) & SPHERICAL_BILLBOARD) m = ownTurn(m, local[b], readVec(view, o + 76));
 		global[b] = m;
 		return m;
 	};
@@ -344,6 +387,11 @@ export interface BoneAnimation {
 	clips: AnimationClip[];
 	/** frames x bones x 12 floats (rows of the 3x4 bone matrix), every clip's frames in turn. */
 	data: Float32Array;
+	/**
+	 * The row of data after the frames that holds, first of each bone's twelve floats, the seconds of the loop the bone
+	 * goes round on its own (0: the clip's). Its frames are sampled over that loop.
+	 */
+	periodRow?: number;
 }
 
 const SAMPLES_PER_SECOND = 15;
@@ -356,17 +404,43 @@ const MAX_FRAMES = 64;
 export function standAnimation(skeleton: Skeleton, walk = false, external?: Map<number, Uint8Array>): BoneAnimation | null {
 	const stand = findStand(skeleton, ANIM_STAND, external);
 	if (!stand || stand.duration < 50) return null;
-	const standLoop = sampleLoop(stand);
+	const periods = ownPeriods(skeleton);
+	const standLoop = sampleLoop(stand, SAMPLES_PER_SECOND, MAX_FRAMES, periods);
 	const walkSeq = walk ? findStand(skeleton, ANIM_WALK, external) : null;
-	const walkLoop = walkSeq && walkSeq.duration >= 50 ? sampleLoop(walkSeq) : null;
+	const walkLoop = walkSeq && walkSeq.duration >= 50 ? sampleLoop(walkSeq, SAMPLES_PER_SECOND, MAX_FRAMES, periods) : null;
 	if (!standLoop.moving && !walkLoop) return null;
 	const standClip = { row: 0, frames: standLoop.frames, duration: stand.duration / 1000 };
 	const bones = skeleton.bones.count;
-	if (!walkLoop) return { bones, clips: [standClip, standClip], data: standLoop.data };
-	const data = new Float32Array(standLoop.data.length + walkLoop.data.length);
+	const frames = standLoop.frames + (walkLoop?.frames ?? 0);
+	const data = new Float32Array((frames + (periods ? 1 : 0)) * bones * 12);
 	data.set(standLoop.data);
-	data.set(walkLoop.data, standLoop.data.length);
-	return { bones, clips: [standClip, { row: standLoop.frames, frames: walkLoop.frames, duration: walkSeq!.duration / 1000, steps: footsteps(walkSeq!) }], data };
+	if (walkLoop) data.set(walkLoop.data, standLoop.data.length);
+	periods?.forEach((ms, b) => { data[(frames * bones + b) * 12] = ms / 1000; });
+	const walkClip = walkLoop ? { row: standLoop.frames, frames: walkLoop.frames, duration: walkSeq!.duration / 1000, steps: footsteps(walkSeq!) } : standClip;
+	return { bones, clips: [standClip, walkClip], data, ...(periods && { periodRow: frames }) };
+}
+
+/**
+ * For each bone, the milliseconds of the global loop its movement goes round, when its own tracks and those of the bones
+ * it hangs from all go by that one loop; 0 for the rest, which go with the sequence. Null when no bone has its own.
+ */
+function ownPeriods(skeleton: Skeleton): number[] | null {
+	const { view, base, offset, count } = skeleton.bones;
+	const at = (b: number) => base + offset + b * BONE_SIZE;
+	const periods = Array.from({ length: count }, (_, bone) => {
+		const loops = new Set<number>();
+		for (let b = bone, depth = 0; b >= 0 && b < count && depth < 256; b = view.getInt16(at(b) + 8, true), depth++) {
+			// Translation, rotation and scale; a track of one key holds still.
+			for (const track of [16, 36, 56]) {
+				const o = at(b) + track;
+				const lists = view.getUint32(o + 4, true);
+				if (lists && view.getUint32(base + view.getUint32(o + 8, true), true) > 1) loops.add(view.getInt16(o + 2, true));
+			}
+		}
+		const [loop] = loops;
+		return loops.size === 1 && loop >= 0 ? skeleton.loops[loop] ?? 0 : 0;
+	});
+	return periods.some(Boolean) ? periods : null;
 }
 
 /** The walking character is seen up close, and its sequences more finely sampled. */
@@ -404,13 +478,19 @@ export function sequenceAnimation(skeleton: Skeleton, ids: number[], external?: 
 }
 
 /** One loop's frames, and whether anything in it moves. */
-function sampleLoop(s: StandSequence, rate = SAMPLES_PER_SECOND, maxFrames = MAX_FRAMES): { frames: number; data: Float32Array; moving: boolean } {
-	const frames = Math.max(2, Math.min(maxFrames, Math.round((s.duration / 1000) * rate)));
+function sampleLoop(s: StandSequence, rate = SAMPLES_PER_SECOND, maxFrames = MAX_FRAMES, periods: number[] | null = null): { frames: number; data: Float32Array; moving: boolean } {
+	// Loops of the bones' own are mostly much longer than the sequence, and take every frame there may be.
+	const frames = periods ? maxFrames : Math.max(2, Math.min(maxFrames, Math.round((s.duration / 1000) * rate)));
 	const boneCount = s.skeleton.bones.count;
 	const data = new Float32Array(frames * boneCount * 12);
 	let moving = false;
 	for (let f = 0; f < frames; f++) {
 		const pose = poseAt(s, (f / frames) * s.duration);
+		// A bone with a loop of its own has this frame at the same fraction of that loop.
+		for (const period of new Set(periods?.filter(Boolean))) {
+			const own = poseAt(s, (f / frames) * period);
+			periods!.forEach((p, b) => { if (p === period) pose[b] = own[b]; });
+		}
 		pose.forEach((m, b) => {
 			const o = (f * boneCount + b) * 12;
 			for (let r = 0; r < 3; r++) {

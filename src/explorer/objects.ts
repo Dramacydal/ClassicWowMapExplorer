@@ -6,7 +6,7 @@ import { Blend, parseM2, parseSkin, type M2File, type M2Skin } from '../formats/
 import type { Keys, UvMotion } from '../formats/m2Tracks';
 import type { PixelShader, VertexShader } from '../formats/m2Shaders';
 import { m2Material } from './m2Material';
-import { ANIM, attachmentPoints, externalSequences, m2Skeleton, sequenceAnimation, skelSkeleton, skinVertex, standAnimation, standPose, type AnimationClip, type AttachmentPoint, type BoneAnimation, type Skeleton } from '../formats/m2Pose';
+import { ANIM, attachmentPoints, billboardBones, externalSequences, m2Skeleton, sequenceAnimation, skelSkeleton, skinVertex, standAnimation, standPose, type AnimationClip, type AttachmentPoint, type BoneAnimation, type Skeleton } from '../formats/m2Pose';
 import { parseParticleEmitters, type ParticleEmitter } from '../formats/m2Particles';
 import {
 	parseWmoGroup, parseWmoRoot, WMO_GROUP_INTERIOR, WMO_LIQUID_CELL, type WmoGroup, visibleWmoGroups, WMO_MATERIAL_TWO_SIDED, WMO_MATERIAL_UNFOGGED, WMO_MATERIAL_UNLIT,
@@ -60,6 +60,8 @@ export interface ModelMaterial {
 	tinting?: Keys;
 	/** Each texture's transform, where it is more than the steady scrolls. */
 	moving?: (UvMotion | undefined)[];
+	/** Its vertices turn to the camera (see ModelData.billboard). */
+	billboard?: true;
 	/**
 	 * Textures drawn as the client's shaders of these names do: several, or one that is reflected or faded edge-on.
 	 * textures: those after the first (file IDs), laid as the vertex shader says. scrolls: what scrolls each of its
@@ -87,6 +89,10 @@ export interface ModelData {
 	uvs: Float32Array;
 	/** The second set of texture coordinates, when a batch lays a texture by it. */
 	uvs2?: Float32Array;
+	/** Per vertex, the pivot and code of the billboard it belongs to (see billboardBones). */
+	billboard?: Float32Array;
+	/** Per vertex of a held thing's billboard about one axis, that axis as the attachment turns it; zero elsewhere. */
+	billboardAxis?: Float32Array;
 	/** WMOs: per-vertex baked interior light (linear RGB) and how much to use it (A), or null. */
 	baked: Float32Array | null;
 	indices: Uint32Array;
@@ -155,6 +161,8 @@ export interface ModelAnimation {
 	data: Float32Array;
 	boneIndex: Uint16Array;
 	boneWeight: Uint8Array;
+	/** See BoneAnimation.periodRow. */
+	periodRow?: number;
 }
 
 /** ADT placement rotation (degrees) to a matrix: models are z-up; the world here is y-up. */
@@ -286,6 +294,8 @@ interface PreparedM2 {
 	 * indices and weights (0-255) each, for skinning on the GPU.
 	 */
 	animation: BoneAnimation | null;
+	/** Per vertex, the pivot and code of the billboard it belongs to (0: none); null without any. */
+	billboard: Float32Array | null;
 	boneIndex: Uint16Array | null;
 	boneWeight: Uint8Array | null;
 	emitters: ParticleEmitter[];
@@ -348,6 +358,8 @@ function prepareM2(storage: CascStorage, fdid: number, stand: boolean, file?: Ui
 		const bones = !animation && stand ? standPose(skeleton, external) : null;
 		const boneIndex = animation ? new Uint16Array(n * 4) : null;
 		const boneWeight = animation ? new Uint8Array(n * 4) : null;
+		const billboards = billboardBones(skeleton);
+		const billboard = billboards.some(Boolean) ? new Float32Array(n * 4) : null;
 		for (let i = 0; i < n; i++) {
 			const o = skin.vertexLookup[i] * 48;
 			if (o + 48 > vertices.length) continue;
@@ -365,6 +377,25 @@ function prepareM2(storage: CascStorage, fdid: number, stand: boolean, file?: Ui
 					normals[i * 3 + k] = v.getFloat32(o + 20 + k * 4, true);
 				}
 			}
+			if (billboard) {
+				// The bone with the most say over the vertex.
+				let k = 0;
+				for (let j = 1; j < 4; j++) if (v.getUint8(o + 12 + j) > v.getUint8(o + 12 + k)) k = j;
+				const bone = v.getUint8(o + 16 + k);
+				const found = billboards[bone];
+				if (found) {
+					let pivot = found.pivot;
+					const m = bones?.[bone];
+					if (m) {
+						// Posed here once: the pivot moves as the bone does, and the shape about it keeps the bind's turn.
+						const [x, y, z] = pivot;
+						pivot = [m[0] * x + m[4] * y + m[8] * z + m[12], m[1] * x + m[5] * y + m[9] * z + m[13], m[2] * x + m[6] * y + m[10] * z + m[14]];
+						const scale = Math.hypot(m[0], m[1], m[2]);
+						for (let j = 0; j < 3; j++) positions[i * 3 + j] = pivot[j] + scale * (v.getFloat32(o + j * 4, true) - found.pivot[j]);
+					}
+					billboard.set([...pivot, found.code], i * 4);
+				}
+			}
 			uvs[i * 2] = v.getFloat32(o + 32, true);
 			uvs[i * 2 + 1] = v.getFloat32(o + 36, true);
 			uvs2[i * 2] = v.getFloat32(o + 40, true);
@@ -373,7 +404,7 @@ function prepareM2(storage: CascStorage, fdid: number, stand: boolean, file?: Ui
 		return {
 			m2, skin, positions, normals, uvs, uvs2, indices: Uint32Array.from(skin.indices),
 			// Animated bodies still need the resting frames, for held items' particles.
-			attachments: attachmentPoints(skeleton, bones ?? (animation ? standPose(skeleton, external) : null)), animation, boneIndex, boneWeight,
+			attachments: attachmentPoints(skeleton, bones ?? (animation ? standPose(skeleton, external) : null)), animation, boneIndex, boneWeight, billboard,
 			emitters: parseParticleEmitters(bytes, m2.md20, m2.textures.map((t) => t.fdid), skeleton),
 		};
 	})();
@@ -473,6 +504,8 @@ export async function loadM2(storage: CascStorage, fdid: number, options: M2Opti
 	const boneIndex = animated ? new Uint16Array(vertexCount * 4) : null;
 	const boneWeight = animated ? new Uint8Array(vertexCount * 4) : null;
 	const batches: ModelBatch[] = [];
+	const billboard = parts.some((p) => p.prepared.billboard) ? new Float32Array(vertexCount * 4) : undefined;
+	let billboardAxis: Float32Array | undefined;
 	let vbase = 0;
 	let ibase = 0;
 	parts.forEach((p, n) => {
@@ -495,6 +528,24 @@ export async function loadM2(storage: CascStorage, fdid: number, options: M2Opti
 				normals[o] = a; normals[o + 1] = b; normals[o + 2] = c;
 			}
 		}
+		if (billboard && src.billboard) {
+			billboard.set(src.billboard, vbase * 4);
+			// Gear's pivots go where its vertices do, and the shape and normals about them stay in the gear's own frame: the
+			// shader lays them along the camera's axes. A shape that turns about one axis also needs that axis as attached.
+			if (m) for (let i = 0; i < count; i++) {
+				if (!src.billboard[i * 4 + 3]) continue;
+				const [x, y, z] = src.billboard.subarray(i * 4, i * 4 + 3);
+				const pivot = [m[0] * x + m[4] * y + m[8] * z + m[12], m[1] * x + m[5] * y + m[9] * z + m[13], m[2] * x + m[6] * y + m[10] * z + m[14]];
+				const scale = Math.hypot(m[0], m[1], m[2]);
+				billboard.set(pivot, (vbase + i) * 4);
+				for (let k = 0; k < 3; k++) positions[(vbase + i) * 3 + k] = pivot[k] + scale * (src.positions[i * 3 + k] - src.billboard[i * 4 + k]);
+				normals.set(src.normals.subarray(i * 3, i * 3 + 3), (vbase + i) * 3);
+				const code = src.billboard[i * 4 + 3];
+				if (code < 3) continue;
+				billboardAxis ??= new Float32Array(vertexCount * 3);
+				for (let k = 0; k < 3; k++) billboardAxis[(vbase + i) * 3 + k] = m[(code - 3) * 4 + k] / scale;
+			}
+		}
 		uvs.set(src.uvs, vbase * 2);
 		uvs2.set(src.uvs2, vbase * 2);
 		if (boneIndex && boneWeight) {
@@ -511,7 +562,12 @@ export async function loadM2(storage: CascStorage, fdid: number, options: M2Opti
 		}
 		for (let i = 0; i < src.indices.length; i++) indices[ibase + i] = src.indices[i] + vbase;
 		// Gear draws after the body's own batches.
-		for (const batch of p.batches) batches.push({ ...batch, start: batch.start + ibase, order: batch.order + n * 1_000_000 });
+		for (const batch of p.batches) {
+			// A batch of billboard vertices needs a material that turns them.
+			const turned = src.billboard && src.indices.subarray(batch.start, batch.start + batch.count).some((i) => src.billboard![i * 4 + 3] > 0);
+			const material = turned ? { ...batch.material, billboard: true as const } : batch.material;
+			batches.push({ ...batch, material, start: batch.start + ibase, order: batch.order + n * 1_000_000 });
+		}
 		vbase += count;
 		ibase += src.indices.length;
 	});
@@ -534,11 +590,11 @@ export async function loadM2(storage: CascStorage, fdid: number, options: M2Opti
 		motion: e.motion && { duration: e.motion.duration, frames: e.motion.frames.map((f) => place(p, f)) },
 	})));
 	return {
-		fdid, positions, normals, uvs, uvs2: packed.batches.some((b) => b.material.layers) ? uvs2 : undefined, baked: null, indices: packed.indices, batches: mergeBatches(packed.batches),
+		fdid, positions, normals, billboard, billboardAxis, uvs, uvs2: packed.batches.some((b) => b.material.layers) ? uvs2 : undefined, baked: null, indices: packed.indices, batches: mergeBatches(packed.batches),
 		radius: prepared.m2.bounds.radius || boundingRadius(positions), height: topOf(positions, packed.indices, packed.batches),
 		// The bone data is shared by every look of this model, so it's keyed for reuse on the GPU.
 		animation: anim && boneIndex && boneWeight
-			? { key: `m2:${fdid}${options.clips ? ':clips' : ''}`, bones: anim.bones, clips: anim.clips, data: anim.data.slice(), boneIndex, boneWeight }
+			? { key: `m2:${fdid}${options.clips ? ':clips' : ''}`, bones: anim.bones, clips: anim.clips, data: anim.data.slice(), periodRow: anim.periodRow, boneIndex, boneWeight }
 
 			: undefined,
 		emitters: emitters.length ? emitters : undefined,

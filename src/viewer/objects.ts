@@ -580,10 +580,11 @@ export class ObjectManager {
 		let skin: SkinUniforms | null = null;
 		if (data.animation) {
 			const a = data.animation;
-			const frames = a.clips.reduce((n, c) => Math.max(n, c.row + c.frames), 0);
+			const frames = a.data.length / (a.bones * 12);
 			skin = {
 				uBoneTex: { value: this.acquireBones(a.key, a.data, a.bones, frames) },
 				uClips: { value: a.clips.map((c) => new THREE.Vector3(c.row, c.frames, c.duration)) },
+				uPeriodRow: { value: a.periodRow ?? 0 },
 			};
 			entry.animation = { key: a.key, duration: a.clips[0].duration };
 			const walk = a.clips[1];
@@ -648,7 +649,7 @@ export class ObjectManager {
 		entry.radius = data.radius;
 		// Its true size is known now: near after all, its structure is built straight away.
 		if (entry.pendingBvh && this.withinBvhReach(entry)) void this.buildBvh(entry);
-		entry.data = { ...data, positions: new Float32Array(0), normals: new Float32Array(0), uvs: new Float32Array(0), uvs2: undefined, baked: null, indices: new Uint32Array(0), liquids: [], animation: undefined };
+		entry.data = { ...data, positions: new Float32Array(0), normals: new Float32Array(0), uvs: new Float32Array(0), uvs2: undefined, billboard: undefined, billboardAxis: undefined, baked: null, indices: new Uint32Array(0), liquids: [], animation: undefined };
 		entry.state = 'ready';
 		entry.dirty = true;
 		for (const fn of entry.onReady.splice(0)) fn(entry);
@@ -981,7 +982,7 @@ export class ObjectManager {
 		}
 		if (skin || m.uvScroll || m.layers?.scrolls?.some(Boolean) || m.collision) return create();
 		// Everything createModelMaterial (and applyWalkable) goes by.
-		const key = `${building ? 1 : 0}:${texture?.id ?? 0}:${baked ? 1 : 0}:${m.blend}:${m.twoSided ? 1 : 0}:${m.unlit ? 1 : 0}:${m.unfogged ? 1 : 0}:${m.opacity}:${m.tint ?? ''}:${m.layers ? `${m.layers.pixel},${m.layers.vertex},${others.map((t) => t?.id ?? 0)},${m.layers.weights ?? ''}` : ''}`;
+		const key = `${building ? 1 : 0}:${texture?.id ?? 0}:${baked ? 1 : 0}:${m.blend}:${m.twoSided ? 1 : 0}:${m.unlit ? 1 : 0}:${m.unfogged ? 1 : 0}:${m.opacity}:${m.tint ?? ''}:${m.billboard ? 'B' : ''}:${m.layers ? `${m.layers.pixel},${m.layers.vertex},${others.map((t) => t?.id ?? 0)},${m.layers.weights ?? ''}` : ''}`;
 		let shared = this.sharedMaterials.get(key);
 		if (!shared) {
 			shared = { material: create(), refs: 0 };

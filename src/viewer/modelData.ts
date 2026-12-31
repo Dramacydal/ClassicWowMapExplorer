@@ -15,6 +15,8 @@ export function modelGeometry(data: ModelData): THREE.BufferGeometry {
 	add('normal', data.normals, 3);
 	add('uv', data.uvs, 2);
 	add('uvSecond', data.uvs2, 2);
+	add('billboard', data.billboard, 4);
+	add('billboardAxis', data.billboardAxis, 3);
 	add('baked', data.baked, 4);
 	add('boneIndex', data.animation?.boneIndex, 4);
 	add('boneWeight', data.animation?.boneWeight, 4, true);

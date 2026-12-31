@@ -9,6 +9,7 @@ import { COMBINERS, textureCount } from './shaders/combiners';
 import { VERTEX } from './shaders/vertex';
 import { layers } from './shaders/parts/layers';
 import { bakedLight } from './shaders/parts/bakedLight';
+import { billboard } from './shaders/parts/billboard';
 import { skinning, type SkinUniforms } from './shaders/parts/skinning';
 import { time } from './shaders/parts/time';
 import { uvScroll } from './shaders/parts/uvScroll';
@@ -102,7 +103,7 @@ export function createModelMaterial(m: ModelMaterial, texture: THREE.Texture | n
 	// A building's baked light, or a model's movement: nothing has both.
 	if (m.tint) material.color.multiply(new THREE.Color().setRGB(...m.tint, THREE.SRGBColorSpace));
 	const drawn = texture ? layered(m, others, material) : [];
-	const parts = baked && material instanceof THREE.MeshLambertMaterial ? [bakedLight, ...drawn] : [...animation(skin, m.uvScroll ?? null), ...drawn, ...(texture ? moved(m, drawn.length > 0, material) : [])];
+	const parts = baked && material instanceof THREE.MeshLambertMaterial ? [bakedLight, ...drawn] : [...animation(skin, m.uvScroll ?? null), ...(m.billboard ? [billboard] : []), ...drawn, ...(texture ? moved(m, drawn.length > 0, material) : [])];
 	assemble(material, parts);
 
 	switch (m.blend) {

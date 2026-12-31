@@ -6,6 +6,8 @@ export interface SkinUniforms {
 	uBoneTex: THREE.IUniform<THREE.Texture>;
 	/** Instanced models: Stand and Walk, as first frame row, frame count, loop length (s). */
 	uClips?: THREE.IUniform<THREE.Vector3[]>;
+	/** Instanced models: the row of bone periods (BoneAnimation.periodRow), or 0 when no bone has its own. */
+	uPeriodRow?: THREE.IUniform<number>;
 	/**
 	 * A single model posed from outside (the walking character): two poses, each the two frame
 	 * rows it falls between and how far between them, mixed by uPoseMix (0 all A, 1 all B).
@@ -39,6 +41,7 @@ attribute float instancePhase;
 /** 0 standing, 1 walking. */
 attribute float instanceAnim;
 uniform vec3 uClips[2];
+uniform int uPeriodRow;
 `;
 
 const POSED_PARS = /* glsl */ `
@@ -61,7 +64,18 @@ const INSTANCED_BLEND = /* glsl */ `
 		float w = boneWeight[k];
 		if (w <= 0.0) continue;
 		int bone = int(boneIndex[k]);
-		animSkin += w * ((1.0 - frameMix) * boneFrame(bone, frame0) + frameMix * boneFrame(bone, frame1));
+		int from = frame0, to = frame1;
+		float along = frameMix;
+		// A bone that goes round a loop of its own has its frames over that one.
+		float period = uPeriodRow > 0 ? texelFetch(uBoneTex, ivec2(bone * 3, uPeriodRow), 0).r : 0.0;
+		if (period > 0.0) {
+			float ownFrame = fract((uTime + instancePhase) / period) * clip.y;
+			int ownIndex = int(floor(ownFrame));
+			from = int(clip.x) + ownIndex;
+			to = int(clip.x) + (ownIndex + 1 >= int(clip.y) ? 0 : ownIndex + 1);
+			along = ownFrame - floor(ownFrame);
+		}
+		animSkin += w * ((1.0 - along) * boneFrame(bone, from) + along * boneFrame(bone, to));
 		weightSum += w;
 	}
 	animSkin = weightSum > 0.001 ? animSkin * (1.0 / weightSum) : mat4(1.0);
