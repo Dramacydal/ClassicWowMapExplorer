@@ -2,7 +2,9 @@ import { BufferAttribute, BufferGeometry } from 'three';
 import { MeshBVH } from 'three-mesh-bvh';
 import type { CascStorage } from '../casc/storage';
 import { chunks } from '../formats/chunks';
-import { Blend, M2_MATERIAL_TWO_SIDED, M2_MATERIAL_UNFOGGED, M2_MATERIAL_UNLIT, parseM2, parseSkin, type M2File, type M2Skin } from '../formats/m2';
+import { Blend, parseM2, parseSkin, type M2File, type M2Skin } from '../formats/m2';
+import type { PixelShader, VertexShader } from '../formats/m2Shaders';
+import { m2Material } from './m2Material';
 import { ANIM, attachmentPoints, externalSequences, m2Skeleton, sequenceAnimation, skelSkeleton, skinVertex, standAnimation, standPose, type AnimationClip, type AttachmentPoint, type BoneAnimation, type Skeleton } from '../formats/m2Pose';
 import { parseParticleEmitters, type ParticleEmitter } from '../formats/m2Particles';
 import {
@@ -49,6 +51,12 @@ export interface ModelMaterial {
 	opacity: number;
 	/** Steady texture scroll in texture units per second (fire, lava, waterfalls). */
 	uvScroll?: [number, number];
+	/**
+	 * Textures drawn as the client's shaders of these names do: several, or one that is reflected or faded edge-on.
+	 * textures: those after the first (file IDs), laid as the vertex shader says. scrolls: what scrolls each of its
+	 * coordinates. weights: the first three textures' weights, by which some shaders add or crossfade them.
+	 */
+	layers?: { pixel: PixelShader; vertex: VertexShader; textures: number[]; scrolls?: ([number, number] | undefined)[]; weights?: number[] };
 	/** Never drawn: a building's collision-only triangles, there to be walked on and bumped into. */
 	collision?: true;
 	/** Buildings: the TerrainType it's made of, for what footsteps on it sound like (0 none). */
@@ -68,6 +76,8 @@ export interface ModelData {
 	positions: Float32Array;
 	normals: Float32Array;
 	uvs: Float32Array;
+	/** The second set of texture coordinates, when a batch lays a texture by it. */
+	uvs2?: Float32Array;
 	/** WMOs: per-vertex baked interior light (linear RGB) and how much to use it (A), or null. */
 	baked: Float32Array | null;
 	indices: Uint32Array;
@@ -258,6 +268,7 @@ interface PreparedM2 {
 	positions: Float32Array;
 	normals: Float32Array;
 	uvs: Float32Array;
+	uvs2: Float32Array;
 	indices: Uint32Array;
 	/** Attachment points by id. */
 	attachments: Map<number, AttachmentPoint>;
@@ -316,6 +327,7 @@ function prepareM2(storage: CascStorage, fdid: number, stand: boolean, file?: Ui
 		const positions = new Float32Array(n * 3);
 		const normals = new Float32Array(n * 3);
 		const uvs = new Float32Array(n * 2);
+		const uvs2 = new Float32Array(n * 2);
 		const v = new DataView(vertices.buffer, vertices.byteOffset, vertices.byteLength);
 		// Bones and sequences in a .skel file of their own (the goblins), else in the model.
 		const skeleton = (m2.skelFdid && storage.status(m2.skelFdid) === 'ok' && skelSkeleton(await storage.readFile(m2.skelFdid), bytes, m2.md20)) || m2Skeleton(bytes, m2.md20);
@@ -346,9 +358,11 @@ function prepareM2(storage: CascStorage, fdid: number, stand: boolean, file?: Ui
 			}
 			uvs[i * 2] = v.getFloat32(o + 32, true);
 			uvs[i * 2 + 1] = v.getFloat32(o + 36, true);
+			uvs2[i * 2] = v.getFloat32(o + 40, true);
+			uvs2[i * 2 + 1] = v.getFloat32(o + 44, true);
 		}
 		return {
-			m2, skin, positions, normals, uvs, indices: Uint32Array.from(skin.indices),
+			m2, skin, positions, normals, uvs, uvs2, indices: Uint32Array.from(skin.indices),
 			// Animated bodies still need the resting frames, for held items' particles.
 			attachments: attachmentPoints(skeleton, bones ?? (animation ? standPose(skeleton, external) : null)), animation, boneIndex, boneWeight,
 			emitters: parseParticleEmitters(bytes, m2.md20, m2.textures.map((t) => t.fdid), skeleton),
@@ -381,10 +395,6 @@ function dressM2(prepared: PreparedM2, options: M2Options) {
 		if (hair.size > 1) lowest.delete(0);
 	}
 	skin.batches.forEach((b, i) => {
-		const material = m2.materials[b.materialIndex] ?? { flags: 0, blend: 0 };
-		const texture = m2.textures[m2.textureCombos[b.textureComboIndex] ?? -1];
-		const opacity = (m2.transparency[b.transparencyIndex] ?? 1) * (b.colorIndex >= 0 ? m2.colorAlpha[b.colorIndex] ?? 1 : 1);
-		if (opacity <= 0.01 || b.indexCount === 0) return;
 		// Group 0 holds the body (0) and hairstyles (1+); the others default to variant 1, except
 		// the head (group 32), whose variant 1 is an empty stub, and eye glow (group 17), which
 		// newer models (the goblins, the HD races) give a variant 1 and is only shown when chosen.
@@ -401,21 +411,13 @@ function dressM2(prepared: PreparedM2, options: M2Options) {
 				return;
 			}
 		}
-		// Runtime textures we can't resolve (hair, capes, ...): hide the part rather than draw it grey.
-		if (options.textures && texture && texture.type !== 0 && !options.textures[texture.type]) return;
+		const material = m2Material(m2, b, options.textures);
+		if (!material) return;
 		batches.push({
 			start: b.indexStart,
 			count: b.indexCount,
 			order: b.priorityPlane * 256 + i,
-			material: {
-				texture: !texture ? 0 : texture.type === 0 ? texture.fdid : options.textures?.[texture.type] ?? 0,
-				blend: material.blend,
-				twoSided: !!(material.flags & M2_MATERIAL_TWO_SIDED),
-				unlit: !!(material.flags & M2_MATERIAL_UNLIT),
-				unfogged: !!(material.flags & M2_MATERIAL_UNFOGGED),
-				opacity,
-				uvScroll: m2.uvScroll[b.uvAnimationIndex] ?? undefined,
-			},
+			material,
 		});
 	});
 	return batches;
@@ -457,6 +459,7 @@ export async function loadM2(storage: CascStorage, fdid: number, options: M2Opti
 	const positions = new Float32Array(vertexCount * 3);
 	const normals = new Float32Array(vertexCount * 3);
 	const uvs = new Float32Array(vertexCount * 2);
+	const uvs2 = new Float32Array(vertexCount * 2);
 	const indices = new Uint32Array(indexCount);
 	const boneIndex = animated ? new Uint16Array(vertexCount * 4) : null;
 	const boneWeight = animated ? new Uint8Array(vertexCount * 4) : null;
@@ -484,6 +487,7 @@ export async function loadM2(storage: CascStorage, fdid: number, options: M2Opti
 			}
 		}
 		uvs.set(src.uvs, vbase * 2);
+		uvs2.set(src.uvs2, vbase * 2);
 		if (boneIndex && boneWeight) {
 			if (p.bone < 0 && src.boneIndex && src.boneWeight) {
 				boneIndex.set(src.boneIndex, vbase * 4);
@@ -521,7 +525,7 @@ export async function loadM2(storage: CascStorage, fdid: number, options: M2Opti
 		motion: e.motion && { duration: e.motion.duration, frames: e.motion.frames.map((f) => place(p, f)) },
 	})));
 	return {
-		fdid, positions, normals, uvs, baked: null, indices: packed.indices, batches: mergeBatches(packed.batches),
+		fdid, positions, normals, uvs, uvs2: packed.batches.some((b) => b.material.layers) ? uvs2 : undefined, baked: null, indices: packed.indices, batches: mergeBatches(packed.batches),
 		radius: prepared.m2.bounds.radius || boundingRadius(positions), height: topOf(positions, packed.indices, packed.batches),
 		// The bone data is shared by every look of this model, so it's keyed for reuse on the GPU.
 		animation: anim && boneIndex && boneWeight

@@ -4,7 +4,7 @@ import { ANIM } from '../formats/m2Pose';
 import type { AsyncStorageApi } from '../worker/protocol';
 import type { CharacterLook } from './character';
 import { createModelMaterial, type SkinUniforms } from './modelMaterials';
-import { modelGeometry } from './modelData';
+import { batchTextures, modelGeometry, otherTextures } from './modelData';
 import { terrainShadowUniforms } from './terrainShadow';
 import { TextureCache } from './textureCache';
 import { supportsCompressedTextures } from './textures';
@@ -67,12 +67,12 @@ export class Portraits {
 				uPoseMix: { value: 0 },
 			};
 		}
-		const ids = [...new Set(data.batches.map((b) => b.material.texture).filter((t) => t))];
+		const ids = [...new Set(data.batches.flatMap((b) => batchTextures(b.material)).filter((t) => t))];
 		const textures = await this.textures.acquire(ids);
 		const batches = [...data.batches].sort((x, y) => x.order - y.order);
 		const materials = batches.map((b, i) => {
 			geometry.addGroup(b.start, b.count, i);
-			return createModelMaterial(b.material, textures.get(b.material.texture) ?? null, false, skin);
+			return createModelMaterial(b.material, textures.get(b.material.texture) ?? null, false, skin, otherTextures(b.material).map((t) => textures.get(t) ?? null));
 		});
 		const mesh = new THREE.Mesh(geometry, materials);
 		mesh.frustumCulled = false;

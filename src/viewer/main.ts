@@ -25,6 +25,7 @@ import { WorldMap } from './worldMap';
 import { setHeard } from './audioOut';
 import { readEnabled as soundSaved } from './music';
 import { keptVersions, productName, sessionHost, setKeptVersions, setQuickSwitching, quickSwitching, type SwitchState, type ViewerSession } from './session';
+import { setColourMode } from './shaders/colour';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const status = $('status');
@@ -483,6 +484,7 @@ async function explore(): Promise<void> {
 	$<HTMLButtonElement>('pick').disabled = true;
 	try {
 		await storage.open($<HTMLSelectElement>('product').value, savedKeys());
+		setColourMode($<HTMLSelectElement>('product').value);
 		const ui = loadUiAssets(storage);
 		const viewer = new Viewer($('view'), storage, showHud, showInfo, $('nameplates'));
 		infoViewer = viewer;

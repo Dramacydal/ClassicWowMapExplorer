@@ -4,6 +4,10 @@ import { Blend } from '../formats/m2';
 import { setNoShadow } from './shadows';
 import { applyTerrainShadow } from './terrainShadow';
 import { assemble, type ShaderPart } from './shaders/assemble';
+import { colour } from './shaders/colour';
+import { COMBINERS, textureCount } from './shaders/combiners';
+import { VERTEX } from './shaders/vertex';
+import { layers } from './shaders/parts/layers';
 import { bakedLight } from './shaders/parts/bakedLight';
 import { skinning, type SkinUniforms } from './shaders/parts/skinning';
 import { time } from './shaders/parts/time';
@@ -18,12 +22,32 @@ function animation(skin: SkinUniforms | null, scroll: [number, number] | null): 
 	return [time, ...(skin ? [skinning(skin)] : []), ...(scroll ? [uvScroll(scroll)] : [])];
 }
 
+/** The parts that draw a batch's textures as its shaders do, or none when they aren't drawn yet. */
+function layered(m: ModelMaterial, others: (THREE.Texture | null)[]): ShaderPart[] {
+	const combiner = m.layers && COMBINERS[m.layers.pixel];
+	const coordinates = m.layers && VERTEX[m.layers.vertex];
+	if (!combiner || !coordinates) return [];
+	const name = m.layers!.pixel;
+	// Every texture the formula reads has to be there and laid.
+	const count = textureCount(combiner);
+	const laid = Array.from({ length: count }, (_, i) => combiner.at?.[i] ?? i);
+	const textures = others.slice(0, count - 1);
+	if (Math.max(...laid) >= coordinates.sources.length || textures.length < count - 1 || !textures.every(Boolean)) return [];
+	// Only what is blended fades: the alpha test and opaque surfaces go by the textures alone.
+	const fade = !!coordinates.edgeFade && m.blend !== Blend.Opaque && m.blend !== Blend.AlphaKey;
+	const speeds = m.layers!.scrolls ?? [];
+	const scrolling = coordinates.sources.some((source, i) => i > 0 && i <= Math.max(...laid) && (source === 't1' || source === 't2') && speeds[i]);
+	const weights = { value: new THREE.Vector3(...(m.layers!.weights ?? [1, 1, 1])) };
+	return [...(scrolling ? [time] : []), colour(), layers(name, combiner, coordinates, textures as THREE.Texture[], speeds, fade, weights)];
+}
+
 /**
- * A material for one M2 or WMO batch, following the file's blend mode and flags. baked: the
+ * A material for one M2 or WMO batch, following the file's blend mode and flags. others: the
+ * textures of m.layers. baked: the
  * geometry has a 'baked' attribute (WMO interior lighting), see the bakedLight part. skin: the
  * model is animated on the GPU (see the skinning part).
  */
-export function createModelMaterial(m: ModelMaterial, texture: THREE.Texture | null, baked: boolean, skin: SkinUniforms | null = null): THREE.Material {
+export function createModelMaterial(m: ModelMaterial, texture: THREE.Texture | null, baked: boolean, skin: SkinUniforms | null = null, others: (THREE.Texture | null)[] = []): THREE.Material {
 	// Collision-only triangles are never drawn, but still ray-cast (ray casts don't look at visible).
 	if (m.collision) return new THREE.MeshBasicMaterial({ visible: false });
 	const params: THREE.MeshLambertMaterialParameters = {
@@ -36,7 +60,9 @@ export function createModelMaterial(m: ModelMaterial, texture: THREE.Texture | n
 	};
 	const material = m.unlit ? new THREE.MeshBasicMaterial(params) : new THREE.MeshLambertMaterial(params);
 	// A building's baked light, or a model's movement: nothing has both.
-	assemble(material, baked && material instanceof THREE.MeshLambertMaterial ? [bakedLight] : animation(skin, m.uvScroll ?? null));
+	const drawn = texture ? layered(m, others) : [];
+	const parts = baked && material instanceof THREE.MeshLambertMaterial ? [bakedLight, ...drawn] : [...animation(skin, m.uvScroll ?? null), ...drawn];
+	assemble(material, parts);
 
 	switch (m.blend) {
 		case Blend.Opaque:

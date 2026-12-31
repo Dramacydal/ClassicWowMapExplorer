@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { ModelData } from '../explorer/objects';
+import type { ModelData, ModelMaterial } from '../explorer/objects';
 
 /**
  * What the world, the walking character and the portraits each make of a model's data.
@@ -14,9 +14,20 @@ export function modelGeometry(data: ModelData): THREE.BufferGeometry {
 	add('position', data.positions, 3);
 	add('normal', data.normals, 3);
 	add('uv', data.uvs, 2);
+	add('uvSecond', data.uvs2, 2);
 	add('baked', data.baked, 4);
 	add('boneIndex', data.animation?.boneIndex, 4);
 	add('boneWeight', data.animation?.boneWeight, 4, true);
 	geometry.setIndex(new THREE.BufferAttribute(data.indices, 1));
 	return geometry;
+}
+
+/** The textures a material draws past its first: those of a model's shaders. */
+export function otherTextures(m: ModelMaterial): number[] {
+	return m.layers?.textures ?? [];
+}
+
+/** All of them, the first included (0 where the material has none). */
+export function batchTextures(m: ModelMaterial): number[] {
+	return [m.texture, ...otherTextures(m)];
 }

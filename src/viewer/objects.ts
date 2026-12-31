@@ -5,7 +5,7 @@ import { WMO_GROUP_EXTERIOR, WMO_GROUP_NOT_A_ROOM } from '../formats/wmo';
 import type { SpawnInfo } from '../explorer/spawns';
 import type { AsyncStorageApi } from '../worker/protocol';
 import { createModelMaterial, createSkinnedDepthMaterial, type SkinUniforms } from './modelMaterials';
-import { modelGeometry } from './modelData';
+import { batchTextures, modelGeometry, otherTextures } from './modelData';
 import { applyWalkable } from './walkable';
 import { UNSEEN_OPACITY, WALL_MATERIAL, WMO_NEAR, bareTriangles, doodadNear, surfaceTree, type IndexRange } from './invisibleWalls';
 import { Blend } from '../formats/m2';
@@ -568,7 +568,7 @@ export class ObjectManager {
 			return;
 		}
 		const start = performance.now();
-		entry.textures = [...new Set([...data.batches.map((b) => b.material.texture), ...(data.emitters ?? []).map((e) => e.texture)].filter((t) => t))];
+		entry.textures = [...new Set([...data.batches.flatMap((b) => batchTextures(b.material)), ...(data.emitters ?? []).map((e) => e.texture)].filter((t) => t))];
 		const textures = await this.textures.acquire(entry.textures);
 		entry.emitters = (data.emitters ?? []).flatMap((def) => {
 			const texture = textures.get(def.texture);
@@ -594,7 +594,7 @@ export class ObjectManager {
 		entry.footstep = data.footstep ?? 0;
 		entry.materials = batches.map((b, i) => {
 			geometry.addGroup(b.start, b.count, i);
-			return this.acquireMaterial(entry.kind === 'wmo', b.material, textures.get(b.material.texture) ?? null, !!data.baked, skin);
+			return this.acquireMaterial(entry.kind === 'wmo', b.material, textures.get(b.material.texture) ?? null, !!data.baked, skin, otherTextures(b.material).map((t) => textures.get(t) ?? null));
 		});
 		geometry.computeBoundingSphere();
 		if (data.bvh) {
@@ -647,7 +647,7 @@ export class ObjectManager {
 		entry.radius = data.radius;
 		// Its true size is known now: near after all, its structure is built straight away.
 		if (entry.pendingBvh && this.withinBvhReach(entry)) void this.buildBvh(entry);
-		entry.data = { ...data, positions: new Float32Array(0), normals: new Float32Array(0), uvs: new Float32Array(0), baked: null, indices: new Uint32Array(0), liquids: [], animation: undefined };
+		entry.data = { ...data, positions: new Float32Array(0), normals: new Float32Array(0), uvs: new Float32Array(0), uvs2: undefined, baked: null, indices: new Uint32Array(0), liquids: [], animation: undefined };
 		entry.state = 'ready';
 		entry.dirty = true;
 		for (const fn of entry.onReady.splice(0)) fn(entry);
@@ -962,16 +962,16 @@ export class ObjectManager {
 	private readonly sharedMaterials = new Map<string, { material: THREE.Material; refs: number }>();
 	private readonly sharedKeys = new WeakMap<THREE.Material, string>();
 
-	private acquireMaterial(building: boolean, m: ModelMaterial, texture: THREE.Texture | null, baked: boolean, skin: SkinUniforms | null): THREE.Material {
+	private acquireMaterial(building: boolean, m: ModelMaterial, texture: THREE.Texture | null, baked: boolean, skin: SkinUniforms | null, others: (THREE.Texture | null)[]): THREE.Material {
 		const create = () => {
-			const material = createModelMaterial(m, texture, baked, skin);
+			const material = createModelMaterial(m, texture, baked, skin, others);
 			// Walkable slopes show on buildings, whose drawn triangles are what's walked on (a doodad's collision mesh isn't drawn).
 			if (building) applyWalkable(material);
 			return material;
 		};
-		if (skin || m.uvScroll || m.collision) return create();
+		if (skin || m.uvScroll || m.layers?.scrolls?.some(Boolean) || m.collision) return create();
 		// Everything createModelMaterial (and applyWalkable) goes by.
-		const key = `${building ? 1 : 0}:${texture?.id ?? 0}:${baked ? 1 : 0}:${m.blend}:${m.twoSided ? 1 : 0}:${m.unlit ? 1 : 0}:${m.unfogged ? 1 : 0}:${m.opacity}`;
+		const key = `${building ? 1 : 0}:${texture?.id ?? 0}:${baked ? 1 : 0}:${m.blend}:${m.twoSided ? 1 : 0}:${m.unlit ? 1 : 0}:${m.unfogged ? 1 : 0}:${m.opacity}:${m.layers ? `${m.layers.pixel},${m.layers.vertex},${others.map((t) => t?.id ?? 0)},${m.layers.weights ?? ''}` : ''}`;
 		let shared = this.sharedMaterials.get(key);
 		if (!shared) {
 			shared = { material: create(), refs: 0 };

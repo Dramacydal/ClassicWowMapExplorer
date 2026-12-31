@@ -61,6 +61,8 @@ export interface M2Batch {
 	materialIndex: number;
 	textureComboIndex: number;
 	textureCount: number;
+	/** Names the batch's shaders (see m2Shaders). */
+	shaderId: number;
 	transparencyIndex: number;
 	/** Index into textureTransformCombos, or 0xffff for none. */
 	uvAnimationIndex: number;
@@ -238,6 +240,7 @@ export function parseSkin(bytes: Uint8Array): M2Skin {
 			priorityPlane: view.getInt8(o + 1),
 			indexStart: section.indexStart,
 			indexCount: section.indexCount,
+			shaderId: view.getUint16(o + 2, true),
 			colorIndex: view.getInt16(o + 8, true),
 			materialIndex: view.getUint16(o + 10, true),
 			textureCount: view.getUint16(o + 14, true),

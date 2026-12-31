@@ -7,7 +7,7 @@ import type { AsyncStorageApi } from '../worker/protocol';
 import type { LoadedEmitter, EmitterSource } from './particles';
 import { EMOTE_CLIPS, isPose, type Emote } from './emotes';
 import { createModelMaterial, createSkinnedDepthMaterial, type SkinUniforms } from './modelMaterials';
-import { modelGeometry } from './modelData';
+import { batchTextures, modelGeometry, otherTextures } from './modelData';
 import { useShadows } from './shadows';
 import { TextureCache } from './textureCache';
 import { angleDelta, RUN_SPEED, SWIM_BACK_SPEED, SWIM_SPEED, WALK_SPEED, type WalkControls } from './walkControls';
@@ -438,12 +438,12 @@ export class Character {
 			uPoseMix: { value: 0 },
 		};
 		const onBody = (data.emitters ?? []).filter((e) => e.bone !== undefined);
-		const ids = [...new Set([...data.batches.map((b) => b.material.texture), ...onBody.map((e) => e.texture)].filter((t) => t))];
+		const ids = [...new Set([...data.batches.flatMap((b) => batchTextures(b.material)), ...onBody.map((e) => e.texture)].filter((t) => t))];
 		const textures = await this.textures.acquire(ids);
 		const batches = [...data.batches].sort((x, y) => x.order - y.order);
 		const materials = batches.map((b, i) => {
 			geometry.addGroup(b.start, b.count, i);
-			return createModelMaterial(b.material, textures.get(b.material.texture) ?? null, false, skin);
+			return createModelMaterial(b.material, textures.get(b.material.texture) ?? null, false, skin, otherTextures(b.material).map((t) => textures.get(t) ?? null));
 		});
 		const mesh = new THREE.Mesh(geometry, materials);
 		// The bones move it outside the bind pose's bounds.
