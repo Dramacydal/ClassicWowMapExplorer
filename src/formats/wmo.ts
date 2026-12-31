@@ -5,6 +5,8 @@ export const WMO_MATERIAL_UNFOGGED = 0x2;
 export const WMO_MATERIAL_TWO_SIDED = 0x4;
 export const WMO_MATERIAL_CLAMP_S = 0x40;
 export const WMO_MATERIAL_CLAMP_T = 0x80;
+/** Self-illuminated day and night: the material shows its sidnColor at night (the lit windows of an inn). */
+export const WMO_MATERIAL_SIDN = 0x10;
 /** The material shader (MOMT) that lays its second texture from above, by the model's own x and y, where the blend colours say. */
 export const WMO_SHADER_TWO_LAYER_TERRAIN = 8;
 /** Repeats of that texture per yard, mirrored (MapObjDiffuse_Comp_Terrain). */
@@ -69,6 +71,8 @@ export interface WmoMaterial {
 	texture3: number;
 	/** For MapObjParallax alone: the fourth to sixth textures (colour 2, flags 2 and the first runtime word). */
 	moreTextures?: [number, number, number];
+	/** 0xRRGGBB it glows with at night (a material with the SIDN flag), 0 for none. */
+	sidn: number;
 	/** TerrainType it's made of, for footsteps (0 none). */
 	ground: number;
 }
@@ -164,7 +168,7 @@ export function parseWmoRoot(bytes: Uint8Array): WmoRoot {
 	if (momt) {
 		for (let i = 0; i < momt.size / 64; i++) {
 			const o = momt.offset + i * 64;
-			materials.push({ flags: view.getUint32(o, true), shader: view.getUint32(o + 4, true), blend: view.getUint32(o + 8, true), texture: view.getUint32(o + 12, true), texture2: view.getUint32(o + 24, true), texture3: view.getUint32(o + 36, true), ...(view.getUint32(o + 4, true) === WMO_SHADER_PARALLAX && { moreTextures: [view.getUint32(o + 40, true), view.getUint32(o + 44, true), view.getUint32(o + 48, true)] as [number, number, number] }), ground: view.getUint32(o + 32, true) });
+			materials.push({ flags: view.getUint32(o, true), shader: view.getUint32(o + 4, true), blend: view.getUint32(o + 8, true), texture: view.getUint32(o + 12, true), texture2: view.getUint32(o + 24, true), texture3: view.getUint32(o + 36, true), ...(view.getUint32(o + 4, true) === WMO_SHADER_PARALLAX && { moreTextures: [view.getUint32(o + 40, true), view.getUint32(o + 44, true), view.getUint32(o + 48, true)] as [number, number, number] }), sidn: view.getUint32(o, true) & WMO_MATERIAL_SIDN ? view.getUint32(o + 16, true) & 0xffffff : 0, ground: view.getUint32(o + 32, true) });
 		}
 	}
 

@@ -4,7 +4,7 @@ import { Blend } from '../formats/m2';
 import { setNoShadow } from './shadows';
 import { applyTerrainShadow } from './terrainShadow';
 import { assemble, type ShaderPart } from './shaders/assemble';
-import { colour } from './shaders/colour';
+import { colour, colourMode } from './shaders/colour';
 import { COMBINERS, textureCount } from './shaders/combiners';
 import { VERTEX } from './shaders/vertex';
 import { BUILDINGS } from './shaders/wmo';
@@ -22,6 +22,20 @@ import { sampleKeys, uvTransform, type Keys } from '../formats/m2Tracks';
 
 export { unlitView } from './shaders/parts/bakedLight';
 export type { SkinUniforms } from './shaders/parts/skinning';
+
+/**
+ * Sets the colour a material that glows at night (see createModelMaterial) glows with, for a strength 0-1 from
+ * nightGlowStrength: the client's, the material's colour, whole, times the strength.
+ */
+export function setNightGlow(material: THREE.Material, strength: number): void {
+	const color = material.userData.nightGlow as [number, number, number] | undefined;
+	if (!color || !(material instanceof THREE.MeshLambertMaterial)) return;
+	// The client adds the material's colour, whole, times the night's strength to the ambient light; WoW Forever takes the
+	// colour linear before it does.
+	const k = (colourMode.linear ? 1 : strength) / 255;
+	material.emissive.setRGB(color[0] * k, color[1] * k, color[2] * k, THREE.SRGBColorSpace);
+	if (colourMode.linear) material.emissive.multiplyScalar(strength);
+}
 
 /** The parts that move a model: its bones and its texture's scroll. */
 function animation(skin: SkinUniforms | null, scroll: [number, number] | null): ShaderPart[] {
@@ -109,6 +123,12 @@ export function createModelMaterial(m: ModelMaterial, texture: THREE.Texture | n
 	const material = m.unlit ? new THREE.MeshBasicMaterial(params) : new THREE.MeshLambertMaterial(params);
 	// A building's baked light, or a model's movement: nothing has both.
 	if (m.tint) material.color.multiply(new THREE.Color().setRGB(...m.tint, THREE.SRGBColorSpace));
+	// What glows at night (lit windows) shows its texture brighter, by the colour set in setNightGlow (black until then).
+	if (m.nightGlow && material instanceof THREE.MeshLambertMaterial) {
+		material.emissive.setRGB(0, 0, 0);
+		material.emissiveMap = texture;
+		material.userData.nightGlow = [(m.nightGlow >> 16) & 0xff, (m.nightGlow >> 8) & 0xff, m.nightGlow & 0xff];
+	}
 	const drawn = texture ? layered(m, others, material) : [];
 	const parts = baked && material instanceof THREE.MeshLambertMaterial ? [bakedLight, ...drawn] : [...animation(skin, m.uvScroll ?? null), ...(m.billboard ? [billboard] : []), ...drawn, ...(texture ? moved(m, drawn.length > 0, material) : [])];
 	assemble(material, m.blend === Blend.BlendAdd ? [...parts, premultipliedFog] : parts);

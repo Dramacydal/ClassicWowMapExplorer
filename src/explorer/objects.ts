@@ -71,6 +71,8 @@ export interface ModelMaterial {
 	layers?: { pixel: PixelShader; vertex: VertexShader; textures: number[]; scrolls?: ([number, number] | undefined)[]; weights?: (number | Keys)[] };
 	/** A building's material shader (MOMT) that draws more than its first texture, with those past it (see viewer/shaders/wmo.ts). */
 	wmo?: { shader: number; textures: number[] };
+	/** 0xRRGGBB a building's material glows with at night (lit windows). */
+	nightGlow?: number;
 	/** Never drawn: a building's collision-only triangles, there to be walked on and bumped into. */
 	collision?: true;
 	/** Buildings: the TerrainType it's made of, for what footsteps on it sound like (0 none). */
@@ -751,6 +753,7 @@ export async function loadWmo(storage: CascStorage, fdid: number, kindOf: (type:
 			material: {
 				texture: m && !root.namedTextures ? m.texture : 0,
 				wmo: m && !root.namedTextures ? wmoShading(m) : undefined,
+				nightGlow: m?.sidn || undefined,
 				blend: wmoBlend(m?.blend ?? 0, m?.shader),
 				twoSided: !!(m && m.flags & WMO_MATERIAL_TWO_SIDED),
 				unlit: !!(m && m.flags & WMO_MATERIAL_UNLIT),
