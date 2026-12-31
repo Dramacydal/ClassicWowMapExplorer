@@ -1,7 +1,7 @@
 import type { VertexShader } from '../../formats/m2Shaders';
 
-/** Where a texture's coordinates come from: the first or second set, a sphere map of the view, of the view. */
-export type CoordinateSource = 't1' | 't2' | 'env';
+/** Where a texture's coordinates come from: the first or second set, a sphere map of the view, or the reflected view's x and y. */
+export type CoordinateSource = 't1' | 't2' | 'env' | 'raw';
 
 export interface Coordinates {
 	sources: CoordinateSource[];

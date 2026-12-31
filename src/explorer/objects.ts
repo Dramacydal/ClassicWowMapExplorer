@@ -10,6 +10,7 @@ import { ANIM, attachmentPoints, billboardBones, externalSequences, m2Skeleton, 
 import { parseParticleEmitters, type ParticleEmitter } from '../formats/m2Particles';
 import {
 	parseWmoGroup, parseWmoRoot, WMO_GROUP_INTERIOR, WMO_LIQUID_CELL, type WmoGroup, visibleWmoGroups, WMO_MATERIAL_TWO_SIDED, WMO_MATERIAL_UNFOGGED, WMO_MATERIAL_UNLIT,
+	wmoShaderTakesAlpha, wmoLayerAlpha, WMO_SHADER_DIFFUSE_EMISSIVE, WMO_SHADER_PARALLAX, WMO_SHADER_TWO_LAYER_TERRAIN, WMO_TERRAIN_LAYER_SCALE, WMO_SHADER_EXTRA_TEXTURES, type WmoMaterial,
 } from '../formats/wmo';
 import type { LiquidKind } from '../formats/mh2o';
 import { TILE_SIZE } from '../formats/adt';
@@ -68,6 +69,8 @@ export interface ModelMaterial {
 	 * coordinates. weights: the first three textures' weights, by which some shaders add or crossfade them.
 	 */
 	layers?: { pixel: PixelShader; vertex: VertexShader; textures: number[]; scrolls?: ([number, number] | undefined)[]; weights?: (number | Keys)[] };
+	/** A building's material shader (MOMT) that draws more than its first texture, with those past it (see viewer/shaders/wmo.ts). */
+	wmo?: { shader: number; textures: number[] };
 	/** Never drawn: a building's collision-only triangles, there to be walked on and bumped into. */
 	collision?: true;
 	/** Buildings: the TerrainType it's made of, for what footsteps on it sound like (0 none). */
@@ -89,6 +92,9 @@ export interface ModelData {
 	uvs: Float32Array;
 	/** The second set of texture coordinates, when a batch lays a texture by it. */
 	uvs2?: Float32Array;
+	/** Buildings: the third set, and each vertex's weight of the first of two layers (second vertex colours' alpha). */
+	uvs3?: Float32Array;
+	layerWeights?: Float32Array;
 	/** Per vertex, the pivot and code of the billboard it belongs to (see billboardBones). */
 	billboard?: Float32Array;
 	/** Per vertex of a held thing's billboard about one axis, that axis as the attachment turns it; zero elsewhere. */
@@ -602,6 +608,24 @@ export async function loadM2(storage: CascStorage, fdid: number, options: M2Opti
 		collision,
 	};
 }
+/**
+ * A building material's blend mode is the client's own (EGxBlend: 3 Add, 4 Mod, 5 Mod2x), where a model's numbers
+ * (Blend) have NoAlphaAdd at 3 and so run one behind from there.
+ */
+export function wmoBlend(mode: number, shader = 0): number {
+	// With an alpha of 1 (wmoShaderTakesAlpha), cut out or blended by alpha is the same as opaque.
+	if ((mode === Blend.AlphaKey || mode === Blend.Alpha) && !wmoShaderTakesAlpha(shader)) return Blend.Opaque;
+	return [Blend.Opaque, Blend.AlphaKey, Blend.Alpha, Blend.Add, Blend.Mod, Blend.Mod2x][mode] ?? mode;
+}
+
+/** The textures past the first that a building's material shader draws with, or nothing when it takes the first alone. */
+function wmoShading(m: WmoMaterial): ModelMaterial['wmo'] {
+	const count = WMO_SHADER_EXTRA_TEXTURES[m.shader];
+	if (!count || !m.texture) return undefined;
+	const textures = [m.texture2, m.texture3, ...(m.moreTextures ?? [])].slice(0, count);
+	return textures.length === count && textures.every(Boolean) ? { shader: m.shader, textures } : undefined;
+}
+
 /** file: the root file's bytes, when the caller has already read them. deferBvh: see M2Options. */
 export async function loadWmo(storage: CascStorage, fdid: number, kindOf: (type: number) => LiquidKind, file?: Uint8Array, deferBvh = false): Promise<ModelData> {
 	const root = parseWmoRoot(file ?? await storage.readFile(fdid));
@@ -619,6 +643,9 @@ export async function loadWmo(storage: CascStorage, fdid: number, kindOf: (type:
 	const normals = new Float32Array(vertexCount * 3);
 	const uvs = new Float32Array(vertexCount * 2);
 	const baked = new Float32Array(vertexCount * 4);
+	const uvs2 = new Float32Array(vertexCount * 2);
+	const uvs3 = new Float32Array(vertexCount * 2);
+	const layerWeights = new Float32Array(vertexCount).fill(1);
 	// Interior light = baked vertex colour (x2) + the WMO's ambient, in gamma space like the client;
 	// converted to linear to match the rest of the lighting.
 	const ambient = root.ambient.map((c) => c / 255);
@@ -654,6 +681,10 @@ export async function loadWmo(storage: CascStorage, fdid: number, kindOf: (type:
 		positions.set(g.positions, base * 3);
 		if (g.normals.length === count * 3) normals.set(g.normals, base * 3);
 		if (g.uvs.length === count * 2) uvs.set(g.uvs, base * 2);
+		if (g.uvs2.length === count * 2) uvs2.set(g.uvs2, base * 2);
+		if (g.uvs3.length === count * 2) uvs3.set(g.uvs3, base * 2);
+		const weights = wmoLayerAlpha(g);
+		if (weights) for (let i = 0; i < count; i++) layerWeights[base + i] = weights[i] / 255;
 		// Alpha picks per vertex between baked interior light (1) and normal outdoor lighting (0).
 		if (g.colors && g.flags & WMO_GROUP_INTERIOR) {
 			const [red, green, blue] = light;
@@ -671,6 +702,17 @@ export async function loadWmo(storage: CascStorage, fdid: number, kindOf: (type:
 			groupsByMaterial.get(batch.material)!.fill(groupPlace, at / 3, (at + batch.indexCount) / 3);
 			for (let i = batch.indexStart; i < batch.indexStart + batch.indexCount; i++) list[at++] = g.indices[i] + base;
 			filled.set(batch.material, at);
+			const shader = root.materials[batch.material]?.shader;
+			for (let i = batch.indexStart; i < batch.indexStart + batch.indexCount; i++) {
+				const v = g.indices[i];
+				// The layer of MapObjTwoLayerTerrain lies from above, by the model's own x and y.
+				if (shader === WMO_SHADER_TWO_LAYER_TERRAIN) {
+					uvs2[(base + v) * 2] = g.positions[v * 3] * WMO_TERRAIN_LAYER_SCALE;
+					uvs2[(base + v) * 2 + 1] = g.positions[v * 3 + 1] * WMO_TERRAIN_LAYER_SCALE;
+				}
+				// A glowing material's strength is in the second colours even where the group's flags don't name them.
+				if (shader === WMO_SHADER_DIFFUSE_EMISSIVE && g.colors2Alpha) layerWeights[base + v] = g.colors2Alpha[v] / 255;
+			}
 		}
 		for (const t of g.collisionOnly) {
 			collisionGroups[collisionFilled / 3] = groupPlace;
@@ -708,7 +750,8 @@ export async function loadWmo(storage: CascStorage, fdid: number, kindOf: (type:
 			order: m && m.blend !== Blend.Opaque && m.blend !== Blend.AlphaKey ? 1 : 0,
 			material: {
 				texture: m && !root.namedTextures ? m.texture : 0,
-				blend: m?.blend ?? 0,
+				wmo: m && !root.namedTextures ? wmoShading(m) : undefined,
+				blend: wmoBlend(m?.blend ?? 0, m?.shader),
 				twoSided: !!(m && m.flags & WMO_MATERIAL_TWO_SIDED),
 				unlit: !!(m && m.flags & WMO_MATERIAL_UNLIT),
 				unfogged: !!(m && m.flags & WMO_MATERIAL_UNFOGGED),
@@ -737,7 +780,7 @@ export async function loadWmo(storage: CascStorage, fdid: number, kindOf: (type:
 		})),
 	}));
 	return {
-		fdid, positions, normals, uvs, baked, indices: indexArray, bvh: indexArray.length && !deferBvh ? buildBvh(positions, indexArray) : undefined, batches, radius: boundingRadius(positions), height: topOf(positions), doodadSets,
+		fdid, positions, normals, uvs, ...(batches.some((b) => b.material.wmo) && { uvs2, layerWeights }), ...(batches.some((b) => b.material.wmo?.shader === WMO_SHADER_PARALLAX) && { uvs3 }), baked, indices: indexArray, bvh: indexArray.length && !deferBvh ? buildBvh(positions, indexArray) : undefined, batches, radius: boundingRadius(positions), height: topOf(positions), doodadSets,
 		liquids: buildWmoLiquids(groups, (root.flags & WMO_LIQUID_TYPE_IDS) !== 0, kindOf),
 		areas: {
 			wmoId: root.wmoId,

@@ -10,9 +10,9 @@ test('a material changes with time when a texture moves, or its opacity, colour 
 	expect([material(), material({ uvScroll: [1, 0] }), material({ layers: { pixel: 'Combiners_Mod', vertex: 'Diffuse_T1', textures: [], weights: [1, 0.5] } })].map(changesWithTime)).toEqual([false, false, false]);
 });
 
-test('a batch\'s textures are its first and those its shader adds', () => {
+test('a batch\'s textures are its first and those its model or building shader adds', () => {
 	expect(batchTextures(material({ layers: { pixel: 'Combiners_Mod_Mod', vertex: 'Diffuse_T1_T2', textures: [2, 3] } }))).toEqual([1, 2, 3]);
-	expect(otherTextures(material({ layers: { pixel: 'Combiners_Mod_Mod', vertex: 'Diffuse_T1_T2', textures: [4] } }))).toEqual([4]);
+	expect(otherTextures(material({ wmo: { shader: 3, textures: [4] } }))).toEqual([4]);
 	expect(batchTextures(material())).toEqual([1]);
 });
 
@@ -22,7 +22,7 @@ const sizes = (d: ModelData) => Object.fromEntries(Object.entries(modelGeometry(
 test('a model\'s geometry has the attributes its data has, under the shaders\' names', () => {
 	expect(sizes(data())).toEqual({ position: 3, normal: 3, uv: 2 });
 	const f = new Float32Array(12);
-	expect(sizes(data({ uvs2: f, billboard: f, billboardAxis: f, baked: f }))).toEqual({ position: 3, normal: 3, uv: 2, uvSecond: 2, billboard: 4, billboardAxis: 3, baked: 4 });
+	expect(sizes(data({ uvs2: f, uvs3: f, layerWeights: f, billboard: f, billboardAxis: f, baked: f }))).toEqual({ position: 3, normal: 3, uv: 2, uvSecond: 2, uvThird: 2, layerWeight: 1, billboard: 4, billboardAxis: 3, baked: 4 });
 	const animation = { boneIndex: new Uint16Array(12), boneWeight: new Uint8Array(12) } as ModelData['animation'];
 	expect(sizes(data({ animation }))).toEqual({ position: 3, normal: 3, uv: 2, boneIndex: 4, boneWeight: 4 });
 	expect(modelGeometry(data({ animation })).attributes.boneWeight.normalized).toBe(true);

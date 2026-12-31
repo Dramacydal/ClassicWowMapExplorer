@@ -28,6 +28,14 @@ const EDGE_FADE = /* glsl */ `
 		vEdgeFade = clamp(facing * facing, 0.0, 1.0);
 	}`;
 
+// The reflected view's x and y as they are (the buildings' MapObjDiffuse_T1_Refl), the texture repeating.
+const rawReflection = (into: string) => /* glsl */ `
+	{${VIEW_NORMAL}
+		${into} = reflect(normalize(mvPosition.xyz), viewNormal).xy;
+	}`;
+
+const PROJECTED = { env: sphereMap, raw: rawReflection };
+
 const SET: Record<'t1' | 't2', string> = { t1: 'uv', t2: 'uvSecond' };
 
 /** The varyings that hand each of the vertex shader's coordinates on: the first is the material's map's. */
@@ -45,14 +53,16 @@ export function layers(name: string, combiner: Combiner, coordinates: Coordinate
 	const used = Math.max(...Array.from({ length: count }, (_, i) => at(i))) + 1;
 	const sources = coordinates.sources.slice(0, used);
 	const scrolls = sources.map((source, i) => (i > 0 && (source === 't1' || source === 't2') ? speeds[i] ?? null : null));
+	// The vertices' weight of the first of a building's two layers.
+	const weighted = /\bw\b/.test(`${combiner.colour} ${combiner.add ?? ''}`);
 	const coords = sources.map((source, i) => {
-		if (source === 'env') return '';
+		if (source === 'env' || source === 'raw') return '';
 		// The first's scroll, if any, has been added to the model's own coordinates by now.
 		if (i === 0) return source === 't2' ? '\tvMapUv += uvSecond - uv;' : '';
 		return `\t${COORDINATES[i]} = ${SET[source]}${scrolls[i] ? ` + uScroll${i} * uTime` : ''};`;
-	}).filter((line) => line).join('\n');
-	const projected = sources.map((source, i) => (source === 'env' ? sphereMap(COORDINATES[i]) : '')).join('') + (fade ? EDGE_FADE : '');
-	const varyings = [...COORDINATES.slice(1, used).map((v) => `varying vec2 ${v};`), fade ? 'varying float vEdgeFade;' : ''].filter((line) => line).join('\n');
+	}).concat(weighted ? '\tvLayerWeight = layerWeight;' : '').filter((line) => line).join('\n');
+	const projected = sources.map((source, i) => (source === 'env' || source === 'raw' ? PROJECTED[source](COORDINATES[i]) : '')).join('') + (fade ? EDGE_FADE : '');
+	const varyings = [...COORDINATES.slice(1, used).map((v) => `varying vec2 ${v};`), fade ? 'varying float vEdgeFade;' : '', weighted ? 'varying float vLayerWeight;' : ''].filter((line) => line).join('\n');
 	const scrolled = scrolls.flatMap((speed, i) => (speed ? [i] : []));
 	const samples = Array.from({ length: count - 1 }, (_, k) => k + 1)
 		.map((i) => `\n\t\tvec4 t${i} = texture2D(uMap${i}, ${COORDINATES[at(i)]});\n\t\tt${i}.rgb = clientColour(t${i}.rgb);`).join('');
@@ -65,7 +75,7 @@ export function layers(name: string, combiner: Combiner, coordinates: Coordinate
 			uWeights: weights,
 		},
 		vertex: {
-			pars: [used > 1 || sources.includes('t2') ? 'attribute vec2 uvSecond;' : '', varyings, ...scrolled.map((i) => `uniform vec2 uScroll${i};`)].filter((line) => line).join('\n'),
+			pars: [used > 1 || sources.includes('t2') ? 'attribute vec2 uvSecond;' : '', weighted ? 'attribute float layerWeight;' : '', varyings, ...scrolled.map((i) => `uniform vec2 uScroll${i};`)].filter((line) => line).join('\n'),
 			...(coords && { coords: `#ifdef USE_MAP\n${coords}\n#endif` }),
 			projected,
 		},
@@ -74,7 +84,7 @@ export function layers(name: string, combiner: Combiner, coordinates: Coordinate
 			surface: /* glsl */ `
 	vec3 layerSpecular = vec3(0.0);
 	{
-		float weight0 = uWeights.x, weight1 = uWeights.y, weight2 = uWeights.z;
+		float weight0 = uWeights.x, weight1 = uWeights.y, weight2 = uWeights.z;${weighted ? '\n\t\tfloat w = vLayerWeight;' : ''}
 		vec4 t0 = texture2D(map, vMapUv);
 		t0.rgb = clientColour(t0.rgb);${samples}
 		vec3 colour = ${combiner.colour};${added ? `

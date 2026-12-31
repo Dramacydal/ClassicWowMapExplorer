@@ -7,7 +7,10 @@ import { assemble, type ShaderPart } from './shaders/assemble';
 import { colour } from './shaders/colour';
 import { COMBINERS, textureCount } from './shaders/combiners';
 import { VERTEX } from './shaders/vertex';
+import { BUILDINGS } from './shaders/wmo';
 import { premultipliedFog } from './shaders/parts/premultipliedFog';
+import { parallax } from './shaders/parts/parallax';
+import { WMO_SHADER_PARALLAX } from '../formats/wmo';
 import { layers } from './shaders/parts/layers';
 import { bakedLight } from './shaders/parts/bakedLight';
 import { billboard } from './shaders/parts/billboard';
@@ -28,10 +31,13 @@ function animation(skin: SkinUniforms | null, scroll: [number, number] | null): 
 
 /** The parts that draw a batch's textures as its shaders do, or none when they aren't drawn yet. */
 function layered(m: ModelMaterial, others: (THREE.Texture | null)[], material: THREE.Material): ShaderPart[] {
-	const combiner = m.layers && COMBINERS[m.layers.pixel];
-	const coordinates = m.layers && VERTEX[m.layers.vertex];
+	// A building's material goes by its shader number, a model's by its shaders' names.
+	if (m.wmo?.shader === WMO_SHADER_PARALLAX) return others.length === 5 && others.every(Boolean) ? [colour(), parallax(others as THREE.Texture[])] : [];
+	const built = m.wmo && BUILDINGS[m.wmo.shader];
+	const combiner = built ? built.combiner : m.layers && COMBINERS[m.layers.pixel];
+	const coordinates = built ? built.coordinates : m.layers && VERTEX[m.layers.vertex];
 	if (!combiner || !coordinates) return [];
-	const name = m.layers!.pixel;
+	const name = built ? `wmo${m.wmo!.shader}` : m.layers!.pixel;
 	// Every texture the formula reads has to be there and laid.
 	const count = textureCount(combiner);
 	const laid = Array.from({ length: count }, (_, i) => combiner.at?.[i] ?? i);
@@ -39,7 +45,7 @@ function layered(m: ModelMaterial, others: (THREE.Texture | null)[], material: T
 	if (Math.max(...laid) >= coordinates.sources.length || textures.length < count - 1 || !textures.every(Boolean)) return [];
 	// Only what is blended fades: the alpha test and opaque surfaces go by the textures alone.
 	const fade = !!coordinates.edgeFade && m.blend !== Blend.Opaque && m.blend !== Blend.AlphaKey;
-	const speeds = m.layers!.scrolls ?? [];
+	const speeds = (built ? built.speeds : m.layers!.scrolls) ?? [];
 	const scrolling = coordinates.sources.some((source, i) => i > 0 && i <= Math.max(...laid) && (source === 't1' || source === 't2') && speeds[i]);
 	const weights = { value: weightsAt(m, 0) };
 	material.userData.layerWeights = weights;

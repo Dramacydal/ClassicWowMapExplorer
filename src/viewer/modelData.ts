@@ -15,6 +15,8 @@ export function modelGeometry(data: ModelData): THREE.BufferGeometry {
 	add('normal', data.normals, 3);
 	add('uv', data.uvs, 2);
 	add('uvSecond', data.uvs2, 2);
+	add('uvThird', data.uvs3, 2);
+	add('layerWeight', data.layerWeights, 1);
 	add('billboard', data.billboard, 4);
 	add('billboardAxis', data.billboardAxis, 3);
 	add('baked', data.baked, 4);
@@ -24,9 +26,9 @@ export function modelGeometry(data: ModelData): THREE.BufferGeometry {
 	return geometry;
 }
 
-/** The textures a material draws past its first: those of a model's shaders. */
+/** The textures a material draws past its first: those of a model's shaders, or of a building's. */
 export function otherTextures(m: ModelMaterial): number[] {
-	return m.layers?.textures ?? [];
+	return m.layers?.textures ?? m.wmo?.textures ?? [];
 }
 
 /** All of them, the first included (0 where the material has none). */
